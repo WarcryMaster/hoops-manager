@@ -397,8 +397,18 @@
       <div class="card small"><h3>Cómo influye</h3><p>Ritmo rápido: más posesiones y contraataques, algo más de pérdidas. Lluvia de triples: más tiros de tres, rentable si tienes tiradores. Zona 2-3: protege la pintura pero concede triples. Presión: más robos y faltas, cansa y concede canastas fáciles si te superan.</p></div></div></div>`;
   };
 
+  // El partido se divide en bloques: en cada jugada solo se redibujan los que han cambiado.
+  // El panel de órdenes nunca se redibuja durante el partido, para no cerrar sus desplegables.
+  const MATCH_PARTS = ['board', 'bar', 'left', 'court'];
   VIEWS.match = () => {
     if (!live) return `<h1>Partido en directo</h1><p class="mute">No hay ningún partido en juego.</p>`;
+    const P_ = matchParts();
+    ui.mcache = {}; MATCH_PARTS.forEach(k => ui.mcache[k] = P_[k]);
+    return `<div id="m-board">${P_.board}</div><div id="m-bar">${P_.bar}</div>
+    <div class="grid2"><div id="m-left">${P_.left}</div>
+    <div><div id="m-orders">${P_.orders}</div><div id="m-court">${P_.court}</div></div></div>`;
+  };
+  function matchParts() {
     const g = live.game, [h, a] = g.score, H = g.T[0].t, A = g.T[1].t;
     const userSide = g.T[0].tid === st.user ? 0 : 1;
     const t = T(st.user);
@@ -408,24 +418,24 @@
     const sel = (k, opts) => `<select data-a="strat" data-k="${k}" aria-label="${k}">${opts.map(o => `<option value="${o[0]}" ${t.strat[k] === o[0] ? 'selected' : ''}>${o[1]}</option>`).join('')}</select>`;
     const qs = g.qScores.map((q, s) => q.slice(1).map((v, i) => v - q[i]).concat(g.over ? [] : [g.score[s] - q[q.length - 1]]));
     const sp = [[900, 'Lento'], [400, 'Normal'], [110, 'Rápido']];
-    return `<div class="board live" style="--h:${tcol(g.T[0].tid)};--a:${tcol(g.T[1].tid)}"><div class="side"><div class="ab">${esc(H.abbr)}</div><div class="sc">${h}</div></div>
+    return {
+      board: `<div class="board live" style="--h:${tcol(g.T[0].tid)};--a:${tcol(g.T[1].tid)}"><div class="side"><div class="ab">${esc(H.abbr)}</div><div class="sc">${h}</div></div>
       <div class="mid">${g.over ? 'FINAL' : esc(per)}<b>${g.over ? '' : clock}</b>${live.po ? 'Playoffs' : ''}${g.over ? '' : `<div class="small" style="margin-top:6px">Faltas: ${esc(H.abbr)} ${g.tf[0]} · ${esc(A.abbr)} ${g.tf[1]}${[g.inBonus(1) ? H.abbr : '', g.inBonus(0) ? A.abbr : ''].filter(Boolean).map(x => ' · bonus ' + esc(x)).join('')}</div>`}</div>
-      <div class="side"><div class="ab">${esc(A.abbr)}</div><div class="sc">${a}</div></div></div>
-    <div class="spread" style="margin:12px 0">
+      <div class="side"><div class="ab">${esc(A.abbr)}</div><div class="sc">${a}</div></div></div>`,
+      bar: `<div class="spread" style="margin:12px 0">
       <div class="scroll"><table class="qline" style="width:auto"><thead><tr><th></th>${qs[0].map((_, i) => `<th>${i < 4 ? i + 1 : 'PR' + (i - 3)}</th>`).join('')}<th>T</th></tr></thead><tbody>
         <tr><td><b>${esc(H.abbr)}</b></td>${qs[0].map(v => `<td>${v}</td>`).join('')}<td><b>${h}</b></td></tr><tr><td><b>${esc(A.abbr)}</b></td>${qs[1].map(v => `<td>${v}</td>`).join('')}<td><b>${a}</b></td></tr></tbody></table></div>
       <div class="row">${g.over ? `<button class="btn or" data-a="finishlive">Terminar y continuar</button>` :
         sp.map(s => `<button class="btn sm ${ui.speed === s[0] && !live.paused ? 'pri' : ''}" data-a="speed" data-s="${s[0]}">${s[1]}</button>`).join('') +
-        `<button class="btn sm ${live.paused ? 'pri' : ''}" data-a="pause">${live.paused ? 'Reanudar' : 'Pausa'}</button><button class="btn sm" data-a="timeout">Tiempo muerto (${7 - (live.to || 0)})</button><button class="btn sm" data-a="tofinal">Ir al final</button>`}</div></div>
-    <div class="grid2"><div>
-      <div class="tabs"><button class="${ui.tab === 'feed' ? 'on' : ''}" data-a="tab" data-t="feed">Narración</button><button class="${ui.tab === 'box' ? 'on' : ''}" data-a="tab" data-t="box">Estadísticas</button></div>
+        `<button class="btn sm ${live.paused ? 'pri' : ''}" data-a="pause">${live.paused ? 'Reanudar' : 'Pausa'}</button><button class="btn sm" data-a="timeout">Tiempo muerto (${7 - (live.to || 0)})</button><button class="btn sm" data-a="tofinal">Ir al final</button>`}</div></div>`,
+      left: `<div class="tabs"><button class="${ui.tab === 'feed' ? 'on' : ''}" data-a="tab" data-t="feed">Narración</button><button class="${ui.tab === 'box' ? 'on' : ''}" data-a="tab" data-t="box">Estadísticas</button></div>
       ${ui.tab === 'feed' ? `<div class="feed" id="feed">${log.map((e, i) => `<div class="ev ${e.k} ${i === 0 ? 'new' : ''} ${e.t.includes('(' + t.abbr + ')') ? 'mine' : ''}"><span class="c">${e.q <= 4 ? 'C' + e.q : 'PR'} ${e.c}</span><span class="s">${e.h}-${e.a}</span><span class="x">${esc(e.t)}</span></div>`).join('')}</div>`
-        : boxTables(g.result())}
-    </div>
-    <div><div class="card"><h3>Órdenes desde la banda</h3>
-      <p>Ritmo<br>${sel('pace', N.STRAT.pace)}</p><p>Tiro exterior<br>${sel('three', N.STRAT.three)}</p><p>Ataque interior<br>${sel('inside', N.STRAT.inside)}</p><p>Defensa<br>${sel('def', N.STRAT.def)}</p></div>
-      <div class="card"><h3>En pista: ${esc(t.abbr)}</h3><table><tbody>${g.T[userSide].on.map(p => `<tr><td>${plink(p)}</td><td>${p.pos}</td><td class="n">${g.box[p.pid].pts} pts</td><td class="n ${g.box[p.pid].pf >= 4 ? 'l' : ''}" title="Faltas personales">${g.box[p.pid].pf} f</td><td class="n" title="Energía">${Math.round(g.en[p.pid] * 100)}%</td></tr>`).join('')}</tbody></table></div></div></div>`;
-  };
+        : boxTables(g.result())}`,
+      orders: `<div class="card"><h3>Órdenes desde la banda</h3>
+      <p>Ritmo<br>${sel('pace', N.STRAT.pace)}</p><p>Tiro exterior<br>${sel('three', N.STRAT.three)}</p><p>Ataque interior<br>${sel('inside', N.STRAT.inside)}</p><p>Defensa<br>${sel('def', N.STRAT.def)}</p></div>`,
+      court: `<div class="card"><h3>En pista: ${esc(t.abbr)}</h3><table><tbody>${g.T[userSide].on.map(p => `<tr><td>${plink(p)}</td><td>${p.pos}</td><td class="n">${g.box[p.pid].pts} pts</td><td class="n ${g.box[p.pid].pf >= 4 ? 'l' : ''}" title="Faltas personales">${g.box[p.pid].pf} f</td><td class="n" title="Energía">${Math.round(g.en[p.pid] * 100)}%</td></tr>`).join('')}</tbody></table></div>`
+    };
+  }
   function boxTables(r) {
     return r.box.map((side, si) => {
       const tm = T(si ? r.a : r.h);
@@ -771,9 +781,14 @@
   }
   function renderMatchOnly() {
     const m = $('#page'); if (!m || st.view !== 'match') return;
-    const fs = $('#feed') ? $('#feed').scrollTop : 0;
-    m.innerHTML = VIEWS.match();
-    const f = $('#feed'); if (f) f.scrollTop = fs;
+    if (!live || !$('#m-board')) { m.innerHTML = VIEWS.match(); return; }
+    const parts = matchParts();
+    for (const k of MATCH_PARTS) {
+      if (ui.mcache[k] === parts[k]) continue;
+      const el = $('#m-' + k), fs = k === 'left' && $('#feed') ? $('#feed').scrollTop : 0;
+      el.innerHTML = parts[k]; ui.mcache[k] = parts[k];
+      if (k === 'left') { const f = $('#feed'); if (f) f.scrollTop = fs; }
+    }
   }
   function startLive(g) {
     closeModal();
