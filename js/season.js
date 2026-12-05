@@ -433,8 +433,25 @@
   };
 
   // ---------- cambio de temporada y renovaciones ----------
+  // ---------- archivo de temporadas ----------
+  // Al cerrar cada temporada se guarda una foto compacta de las estadísticas de todos los jugadores
+  // y equipos, para consultarlas después aunque esos jugadores se retiren o desaparezcan de la liga.
+  N.STAT_KEYS = ['gp', 'gs', 'min', 'pts', 'fgm', 'fga', 'tpm', 'tpa', 'ftm', 'fta', 'orb', 'drb', 'ast', 'stl', 'blk', 'tov', 'pf', 'pm'];
+  const packS = S => S && S.gp ? N.STAT_KEYS.map(k => Math.round((S[k] || 0) * 10) / 10) : 0;
+  N.unpackS = a => { const S = N.emptyStats(); if (a) N.STAT_KEYS.forEach((k, i) => S[k] = a[i]); return S; };
+  N.archiveSeason = st => {
+    if (!st.archive) st.archive = [];
+    if (st.archive.some(a => a.s === st.season)) return;
+    st.archive.unshift({
+      s: st.season, user: st.user,
+      teams: st.teams.map(t => ({ tid: t.tid, abbr: t.abbr, name: t.city + ' ' + t.name, conf: t.conf, w: t.w, l: t.l, tst: t.tst || null })),
+      players: st.players.filter(p => (p.stats && p.stats.gp) || (p.pstats && p.pstats.gp)).map(p => [p.pid, N.name(p), p.tid, p.tid >= 0 ? st.teams[p.tid].abbr : 'AL', p.pos, p.age, packS(p.stats), packS(p.pstats)])
+    });
+  };
+
   N.newSeasonRollover = st => {
     const old = st.season;
+    N.archiveSeason(st);
     // guardar estadísticas
     for (const p of st.players) {
       if (p.ext) { p.contract = { amt: p.ext.amt, exp: p.ext.exp }; p.ext = null; }

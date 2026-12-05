@@ -481,6 +481,7 @@
   };
 
   // ---------- panel de estadísticas ----------
+  ui.pcar = { ph: 'r', mode: 'pg' };
   ui.sx = { tab: 'leaders', ph: 'r', mode: 'pg', team: '', pos: '', qual: true, ps: { k: 'pts', d: -1 }, ts: { k: 'pts', d: -1 }, tm: 'own', page: 0 };
   const SX_PAGE = 50;
   // métricas derivadas de una línea de totales (sirven para jugadores y equipos)
@@ -547,63 +548,135 @@
   }
   const sxTh = (c, sort, act) => `<th class="n s ${c.hs ? 'hide-s' : ''} ${sort.k === c.k ? 'sc' : ''}" data-a="${act}" data-k="${c.k}" title="${esc(c.t)}${c.min ? ' (con «solo habituales», exige un mínimo de intentos)' : ''}">${c.l}${sort.k === c.k ? (sort.d > 0 ? ' ▲' : ' ▼') : ''}</th>`;
   const sxTd = (c, S, sort) => `<td class="n ${c.hs ? 'hide-s' : ''} ${sort.k === c.k ? 'sc' : ''}">${colTxt(c, S)}</td>`;
-  const phStats = p => ui.sx.ph === 'p' ? p.pstats : p.stats;
-  const maxTeamGp = () => Math.max(1, ...st.teams.map(t => ui.sx.ph === 'p' ? (t.tst && t.tst.p ? t.tst.p.t.gp : 0) : t.w + t.l));
+  // Fuente de datos del panel: la temporada en curso (en vivo) o una archivada.
+  // Cada fila de jugador: { pid, p (jugador vivo o null), name, tid, abbr, pos, r (fase regular), po (playoffs) }
+  let SXD = null;
+  function sxSeasons() {
+    const set = new Set([st.season, ...(st.archive || []).map(a => a.s), ...st.history.map(h => h.s)]);
+    return [...set].sort((a, b) => b - a);
+  }
+  const addS = (A, B) => { if (B) for (const k in A) A[k] += B[k] || 0; return A; };
+  const teamLabel = r => r.tid >= 0 ? esc(r.abbr) : `<span class="mute">${r.tid === -3 ? 'Ret.' : 'AL'}</span>`;
+  // suma de todas las temporadas: las archivadas, las anteriores al archivo (trayectorias) y la actual
+  function sxAllTime() {
+    const arch = new Set((st.archive || []).map(a => a.s));
+    const by = new Map();
+    const add = (pid, info, r, po, s) => {
+      let x = by.get(pid);
+      if (!x) { x = { pid, p: P(pid) || null, name: info.name, tid: info.tid, abbr: info.abbr, pos: info.pos, r: N.emptyStats(), po: N.emptyStats(), last: -1 }; by.set(pid, x); }
+      addS(x.r, r); addS(x.po, po);
+      if (s > x.last) { x.last = s; x.tid = info.tid; x.abbr = info.abbr; }
+    };
+    for (const a of st.archive || []) for (const [pid, name, tid, abbr, pos, , r, po] of a.players) add(pid, { name, tid, abbr, pos }, N.unpackS(r), N.unpackS(po), a.s);
+    for (const p of st.players) {
+      for (const c of p.career) if (!arch.has(c.s)) add(p.pid, { name: N.name(p), tid: -1, abbr: c.t, pos: p.pos }, c.st, c.po, c.s);
+      if (p.stats.gp || p.pstats.gp) add(p.pid, { name: N.name(p), tid: p.tid, abbr: p.tid >= 0 ? T(p.tid).abbr : 'AL', pos: p.pos }, p.stats, p.pstats, st.season);
+    }
+    for (const x of by.values()) if (x.p) { x.tid = x.p.tid; x.abbr = x.p.tid >= 0 ? T(x.p.tid).abbr : 'AL'; x.name = N.name(x.p); x.pos = x.p.pos; }
+    const teams = st.teams.map(t => {
+      const out = { tid: t.tid, abbr: t.abbr, name: t.city + ' ' + t.name, w: t.w, l: t.l, tst: null };
+      const addT = (src, w, l) => {
+        out.w += w; out.l += l;
+        if (!src) return;
+        out.tst = out.tst || {};
+        for (const ph of ['r', 'p']) if (src[ph]) { const d = out.tst[ph] = out.tst[ph] || { t: N.emptyStats(), o: N.emptyStats(), w: 0 }; addS(d.t, src[ph].t); addS(d.o, src[ph].o); d.w += src[ph].w; }
+      };
+      out.w = 0; out.l = 0; addT(t.tst, t.w, t.l);
+      for (const a of st.archive || []) { const x = a.teams.find(z => z.tid === t.tid); if (x) addT(x.tst, x.w, x.l); }
+      return out;
+    });
+    const partial = st.history.some(h => !arch.has(h.s));
+    return { s: null, all: true, partialTeams: partial, players: [...by.values()], teams };
+  }
+  function sxData() {
+    if (ui.sx.season === 'all') return sxAllTime();
+    const want = ui.sx.season === '' ? st.season : +ui.sx.season;
+    if (want === st.season) return {
+      s: st.season, live: true,
+      players: st.players.filter(p => p.stats.gp || p.pstats.gp).map(p => ({ pid: p.pid, p, name: N.name(p), tid: p.tid, abbr: p.tid >= 0 ? T(p.tid).abbr : 'AL', pos: p.pos, r: p.stats, po: p.pstats })),
+      teams: st.teams.map(t => ({ tid: t.tid, abbr: t.abbr, name: t.city + ' ' + t.name, w: t.w, l: t.l, tst: t.tst }))
+    };
+    const a = (st.archive || []).find(z => z.s === want);
+    if (a) return {
+      s: a.s,
+      players: a.players.map(([pid, name, tid, abbr, pos, age, r, po]) => ({ pid, p: P(pid) || null, name, tid, abbr, pos, r: N.unpackS(r), po: N.unpackS(po) })),
+      teams: a.teams
+    };
+    // temporadas anteriores al archivo: solo quedan las trayectorias de los jugadores que siguen en la base de datos
+    const players = [];
+    for (const p of st.players) for (const c of p.career) if (c.s === want) {
+      const t = st.teams.find(z => z.abbr === c.t);
+      players.push({ pid: p.pid, p, name: N.name(p), tid: t ? t.tid : -1, abbr: c.t === '-' ? 'AL' : c.t, pos: p.pos, r: c.st, po: c.po || N.emptyStats() });
+    }
+    return { s: want, partial: true, players, teams: [] };
+  }
+  const sxNeed = () => Math.max(1, Math.ceil(maxTeamGp() * (SXD.all ? 0.25 : 0.4)));
+  const rowS = r => ui.sx.ph === 'p' ? r.po : r.r;
+  const maxTeamGp = () => SXD.teams.length && (SXD.teams.some(t => t.tst) || ui.sx.ph === 'r')
+    ? Math.max(1, ...SXD.teams.map(t => ui.sx.ph === 'p' ? (t.tst && t.tst.p ? t.tst.p.t.gp : 0) : t.w + t.l))
+    : Math.max(1, ...SXD.players.map(r => rowS(r).gp));
+  const pName = r => r.p ? plink(r.p) : `<span class="pl" title="Ya no está en la liga">${esc(r.name)}</span>`;
+  const pRow = r => r.p ? `class="click ${r.tid === st.user ? 'me' : ''}" data-a="player" data-id="${r.pid}"` : `class="${r.tid === st.user ? 'me' : ''}"`;
 
   VIEWS.stats = () => {
     const x = ui.sx;
-    const hasPo = st.players.some(p => p.pstats && p.pstats.gp);
+    SXD = sxData();
+    const hasPo = SXD.players.some(r => r.po && r.po.gp);
     if (!hasPo) x.ph = 'r';
+    const seasons = sxSeasons();
     const seg = (k, opts) => `<div class="tabs" role="group">${opts.map(o => `<button class="${x[k] === o[0] ? 'on' : ''}" data-a="sxset" data-k="${k}" data-v="${o[0]}" aria-pressed="${x[k] === o[0]}">${o[1]}</button>`).join('')}</div>`;
-    const top = `<div class="row" style="margin-bottom:12px">${seg('tab', [['leaders', 'Líderes'], ['players', 'Jugadores'], ['teams', 'Equipos']])}
+    const top = `<div class="row" style="margin-bottom:12px"><label for="sx-season">Temporada</label><select id="sx-season" data-a="sx" data-k="season"><option value="all" ${SXD.all ? 'selected' : ''}>Toda la historia</option>${seasons.map(z => `<option value="${z === st.season ? '' : z}" ${z === SXD.s ? 'selected' : ''}>${SL(z)}${z === st.season ? ' (actual)' : ''}</option>`).join('')}</select>${seg('tab', [['leaders', 'Líderes'], ['players', 'Jugadores'], ['teams', 'Equipos']])}
       ${hasPo ? seg('ph', [['r', 'Fase regular'], ['p', 'Playoffs']]) : ''}
-      ${x.tab !== 'leaders' ? seg('mode', [['pg', 'Por partido'], ['tot', 'Totales']]) : ''}</div>`;
+      ${seg('mode', [['pg', 'Por partido'], ['tot', 'Totales']])}</div>`;
     const body = x.tab === 'players' ? statsPlayers() : x.tab === 'teams' ? statsTeams() : statsLeaders();
-    return `<div class="head"><div><h1>Estadísticas ${SL(st.season)}</h1><p>${x.ph === 'p' ? 'Playoffs' : 'Fase regular'} · pulsa en una columna para ordenar; pasa el ratón por encima de la cabecera para ver qué significa.</p></div></div>${top}${body}`;
+    const note = SXD.all && SXD.partialTeams ? '<p class="small mute" style="margin:-4px 0 12px">Las estadísticas de equipo de las temporadas jugadas antes de que existiera el archivo no están incluidas; los balances (V-D) sí, solo desde que hay archivo.</p>' : SXD.partial ? '<p class="small l" style="margin:-4px 0 12px">De esta temporada solo se conservan las estadísticas de los jugadores que siguen en la base de datos; no hay datos de equipos. Las temporadas que se cierren a partir de ahora se archivan completas.</p>' : '';
+    return `<div class="head"><div><h1>Estadísticas ${SXD.all ? 'históricas' : SL(SXD.s)}</h1><p>${x.ph === 'p' ? 'Playoffs' : 'Fase regular'} · pulsa en una columna para ordenar; pasa el ratón por encima de la cabecera para ver qué significa.</p></div></div>${top}${note}${body}`;
   };
 
   function statsLeaders() {
     const cats = [['pts', 'Puntos'], ['reb', 'Rebotes'], ['ast', 'Asistencias'], ['stl', 'Robos'], ['blk', 'Tapones'], ['tp', 'Triples anotados'], ['fgp', '% de tiros de campo'], ['tpp', '% de triples'], ['ftp', '% de tiros libres'], ['ts', '% de tiro real'], ['val', 'Valoración'], ['min', 'Minutos']];
-    const need = Math.max(1, Math.ceil(maxTeamGp() * 0.4));
-    const pool = st.players.filter(p => phStats(p).gp >= need);
-    if (!pool.length) return '<p class="mute">Las estadísticas aparecerán cuando empiece la temporada.</p>';
-    const keepMode = ui.sx.mode, keepQ = ui.sx.qual; ui.sx.mode = 'pg'; ui.sx.qual = true;
-    const html = `<p class="small mute">Por partido, mínimo ${need} partidos jugados.</p><div class="grid3">${cats.map(([k, lab]) => {
+    const need = sxNeed();
+    const tot = ui.sx.mode === 'tot';
+    const all = SXD.players.filter(r => rowS(r).gp > 0);
+    const pool = all.filter(r => rowS(r).gp >= need);
+    if (!all.length) return `<p class="mute">${SXD.live ? 'Las estadísticas aparecerán cuando empiece la temporada.' : 'No hay estadísticas guardadas de esa temporada.'}</p>`;
+    const keepQ = ui.sx.qual; ui.sx.qual = true;
+    const html = `<p class="small mute">${tot ? 'Totales acumulados. En los porcentajes, mínimo ' + need + ' partidos jugados.' : 'Por partido, mínimo ' + need + ' partidos jugados.'}</p><div class="grid3">${cats.map(([k, lab]) => {
       const c = SCOLS.find(z => z.k === k);
-      const rows = sortRows(pool.map(p => ({ p, S: phStats(p) })), SCOLS, { k, d: -1 }).filter(r => colVal(c, r.S) != null).slice(0, 10);
-      return `<div class="card"><h3>${lab}</h3><table><tbody>${rows.map((r, i) => `<tr class="click ${r.p.tid === st.user ? 'me' : ''}" data-a="player" data-id="${r.p.pid}"><td>${i + 1}</td><td>${plink(r.p)} <span class="small mute">${r.p.tid >= 0 ? esc(T(r.p.tid).abbr) : 'AL'}</span></td><td class="n"><b>${c.ma ? (colVal(c, r.S)).toFixed(1) : colTxt(c, r.S)}</b></td></tr>`).join('')}</tbody></table></div>`;
+      const rows = sortRows((tot && !c.pct ? all : pool).map(r => ({ ...r, S: rowS(r) })), SCOLS, { k, d: -1 }).filter(r => colVal(c, r.S) != null).slice(0, 10);
+      return `<div class="card"><h3>${lab}</h3><table><tbody>${rows.map((r, i) => `<tr ${pRow(r)}><td>${i + 1}</td><td>${pName(r)} <span class="small mute">${r.tid >= 0 ? esc(r.abbr) : r.tid === -3 ? 'Ret.' : 'AL'}</span></td><td class="n"><b>${c.ma ? (tot ? Math.round(colVal(c, r.S)) : colVal(c, r.S).toFixed(1)) : colTxt(c, r.S)}</b></td></tr>`).join('')}</tbody></table></div>`;
     }).join('')}</div>`;
-    ui.sx.mode = keepMode; ui.sx.qual = keepQ;
+    ui.sx.qual = keepQ;
     return html;
   }
 
   function statsPlayers() {
     const x = ui.sx;
-    const need = Math.max(1, Math.ceil(maxTeamGp() * 0.4));
-    let rows = st.players.filter(p => phStats(p).gp > 0).map(p => ({ p, S: phStats(p) }));
-    if (x.team === 'fa') rows = rows.filter(r => r.p.tid < 0);
-    else if (x.team !== '') rows = rows.filter(r => r.p.tid === +x.team);
-    if (x.pos) rows = rows.filter(r => r.p.pos === x.pos);
+    const need = sxNeed();
+    let rows = SXD.players.filter(r => rowS(r).gp > 0).map(r => ({ ...r, S: rowS(r) }));
+    if (x.team === 'fa') rows = rows.filter(r => r.tid < 0);
+    else if (x.team !== '') rows = rows.filter(r => r.tid === +x.team);
+    if (x.pos) rows = rows.filter(r => r.pos === x.pos);
     if (x.qual) rows = rows.filter(r => r.S.gp >= need);
     rows = sortRows(rows, SCOLS, x.ps);
     const n = rows.length, pages = Math.max(1, Math.ceil(n / SX_PAGE));
     x.page = N.clamp(x.page, 0, pages - 1);
     const pg = rows.slice(x.page * SX_PAGE, (x.page + 1) * SX_PAGE);
     const filters = `<div class="row" style="margin-bottom:10px">
-      <label for="sx-team">Equipo</label><select id="sx-team" data-a="sx" data-k="team"><option value="">Todos</option><option value="${st.user}" ${x.team === String(st.user) ? 'selected' : ''}>Mi equipo (${esc(T(st.user).abbr)})</option>${st.teams.filter(t => t.tid !== st.user).slice().sort((a, b) => a.city.localeCompare(b.city, 'es')).map(t => `<option value="${t.tid}" ${x.team === String(t.tid) ? 'selected' : ''}>${tname(t)}</option>`).join('')}<option value="fa" ${x.team === 'fa' ? 'selected' : ''}>Sin equipo</option></select>
+      <label for="sx-team">Equipo</label><select id="sx-team" data-a="sx" data-k="team"><option value="">Todos</option><option value="${st.user}" ${x.team === String(st.user) ? 'selected' : ''}>Mi equipo (${esc(T(st.user).abbr)})</option>${st.teams.filter(t => t.tid !== st.user).slice().sort((a, b) => a.city.localeCompare(b.city, 'es')).map(t => `<option value="${t.tid}" ${x.team === String(t.tid) ? 'selected' : ''}>${tname(t)}</option>`).join('')}<option value="fa" ${x.team === 'fa' ? 'selected' : ''}>Sin equipo o retirados</option></select>
       <label for="sx-pos">Posición</label><select id="sx-pos" data-a="sx" data-k="pos"><option value="">Todas</option>${N.POS.map(q => `<option value="${q}" ${x.pos === q ? 'selected' : ''}>${N.POS_NAME[q]}</option>`).join('')}</select>
       <label class="row" style="gap:6px"><input type="checkbox" data-a="sx" data-k="qual" ${x.qual ? 'checked' : ''} style="width:18px;height:18px;accent-color:var(--or)"> Solo habituales (${need}+ partidos)</label></div>`;
     const pager = pages > 1 ? `<div class="spread" style="margin-top:10px"><span class="small mute">${x.page * SX_PAGE + 1}-${Math.min(n, (x.page + 1) * SX_PAGE)} de ${n} jugadores</span><div class="row"><button class="btn sm" data-a="sxpage" data-d="-1" ${x.page ? '' : 'disabled'}>‹ Anterior</button><span class="small">Página ${x.page + 1} de ${pages}</span><button class="btn sm" data-a="sxpage" data-d="1" ${x.page < pages - 1 ? '' : 'disabled'}>Siguiente ›</button></div></div>` : `<p class="small mute" style="margin:10px 0 0">${n} jugadores</p>`;
     return `<div class="card">${filters}${n ? `<div class="scroll"><table class="stbl"><thead><tr><th class="n">#</th><th class="sticky">Jugador</th><th>Eq.</th><th class="hide-s">Pos</th>${SCOLS.map(c => sxTh(c, x.ps, 'sxsort')).join('')}</tr></thead><tbody>
-      ${pg.map((r, i) => `<tr class="click ${r.p.tid === st.user ? 'me' : ''}" data-a="player" data-id="${r.p.pid}"><td class="n mute">${x.page * SX_PAGE + i + 1}</td><td class="sticky nw">${plink(r.p)}</td><td>${r.p.tid >= 0 ? esc(T(r.p.tid).abbr) : '<span class="mute">AL</span>'}</td><td class="hide-s">${r.p.pos}</td>${SCOLS.map(c => sxTd(c, r.S, x.ps)).join('')}</tr>`).join('')}
+      ${pg.map((r, i) => `<tr ${pRow(r)}><td class="n mute">${x.page * SX_PAGE + i + 1}</td><td class="sticky nw">${pName(r)}</td><td>${teamLabel(r)}</td><td class="hide-s">${r.pos}</td>${SCOLS.map(c => sxTd(c, r.S, x.ps)).join('')}</tr>`).join('')}
       </tbody></table></div>` : '<p class="mute">Ningún jugador cumple esos filtros.</p>'}${n ? pager : ''}</div>`;
   }
 
   function statsTeams() {
     const x = ui.sx, ph = x.ph;
-    const rows = st.teams.filter(t => t.tst && t.tst[ph] && t.tst[ph].t.gp).map(t => ({ t, X: t.tst[ph], S: x.tm === 'opp' ? t.tst[ph].o : t.tst[ph].t }));
+    const rows = SXD.teams.filter(t => t.tst && t.tst[ph] && t.tst[ph].t.gp).map(t => ({ t, X: t.tst[ph], S: x.tm === 'opp' ? t.tst[ph].o : t.tst[ph].t }));
     const seg = `<div class="tabs" role="group">${[['own', 'Ataque (propias)'], ['opp', 'Defensa (de los rivales)'], ['adv', 'Avanzadas']].map(o => `<button class="${x.tm === o[0] ? 'on' : ''}" data-a="sxset" data-k="tm" data-v="${o[0]}" aria-pressed="${x.tm === o[0]}">${o[1]}</button>`).join('')}</div>`;
-    if (!rows.length) return `<div class="card">${seg}<p class="mute">${st.phase === 'regular' || st.phase === 'playoffs' ? 'Las estadísticas de equipo empiezan a contar a partir del próximo partido.' : 'Aparecerán cuando empiece la temporada.'}</p></div>`;
+    if (!rows.length) return `<div class="card">${seg}<p class="mute">${!SXD.live ? 'No hay estadísticas de equipo guardadas de esa temporada.' : st.phase === 'regular' || st.phase === 'playoffs' ? 'Las estadísticas de equipo empiezan a contar a partir del próximo partido.' : 'Aparecerán cuando empiece la temporada.'}</p></div>`;
     let cols;
     if (x.tm === 'adv') {
       const per = (a, b) => b ? a / b * 100 : null;
@@ -626,7 +699,7 @@
       const c0 = cols.find(c => c.k === srt.k);
       const sorted = rows.slice().sort((a, b) => ((c0.v(null, a) ?? -1e9) - (c0.v(null, b) ?? -1e9)) * srt.d);
       return `<div class="card">${seg}<div class="scroll"><table class="stbl"><thead><tr><th class="n">#</th><th class="sticky">Equipo</th><th class="n">V-D</th>${cols.map(c => `<th class="n s ${srt.k === c.k ? 'sc' : ''}" data-a="sxtsort" data-k="${c.k}" title="${esc(c.t)}">${c.l}${srt.k === c.k ? (srt.d > 0 ? ' ▲' : ' ▼') : ''}</th>`).join('')}</tr></thead><tbody>
-        ${sorted.map((r, i) => `<tr class="click ${r.t.tid === st.user ? 'me' : ''}" data-a="team" data-t="${r.t.tid}"><td class="n mute">${i + 1}</td><td class="sticky nw"><span class="mbadge" style="background:${tcol(r.t.tid)}">${esc(r.t.abbr)}</span> <span class="hide-s">${tname(r.t)}</span></td><td class="n">${r.X.w}-${r.X.t.gp - r.X.w}</td>${cols.map(c => `<td class="n ${srt.k === c.k ? 'sc' : ''}">${fmtA(c, r)}</td>`).join('')}</tr>`).join('')}
+        ${sorted.map((r, i) => `<tr class="click ${r.t.tid === st.user ? 'me' : ''}" data-a="team" data-t="${r.t.tid}"><td class="n mute">${i + 1}</td><td class="sticky nw"><span class="mbadge" style="background:${tcol(r.t.tid)}">${esc(r.t.abbr)}</span> <span class="hide-s">${esc(r.t.name)}</span></td><td class="n">${r.X.w}-${r.X.t.gp - r.X.w}</td>${cols.map(c => `<td class="n ${srt.k === c.k ? 'sc' : ''}">${fmtA(c, r)}</td>`).join('')}</tr>`).join('')}
         </tbody></table></div><p class="small mute" style="margin:10px 0 0">Posesiones estimadas: tiros de campo − rebotes ofensivos + pérdidas + 0,44 × tiros libres.</p></div>`;
     }
     cols = TCOLS;
@@ -634,7 +707,7 @@
     const dif = r => (r.X.t.pts - r.X.o.pts) / (pgMode() ? r.X.t.gp : 1);
     const sorted = sortRows(rows, cols, srt);
     return `<div class="card">${seg}<div class="scroll"><table class="stbl"><thead><tr><th class="n">#</th><th class="sticky">Equipo</th><th class="n">PJ</th><th class="n">V-D</th>${cols.map(c => sxTh(c, srt, 'sxtsort')).join('')}<th class="n" title="Diferencia de puntos">DIF</th></tr></thead><tbody>
-      ${sorted.map((r, i) => `<tr class="click ${r.t.tid === st.user ? 'me' : ''}" data-a="team" data-t="${r.t.tid}"><td class="n mute">${i + 1}</td><td class="sticky nw"><span class="mbadge" style="background:${tcol(r.t.tid)}">${esc(r.t.abbr)}</span> <span class="hide-s">${tname(r.t)}</span></td><td class="n">${r.X.t.gp}</td><td class="n">${r.X.w}-${r.X.t.gp - r.X.w}</td>${cols.map(c => sxTd(c, r.S, srt)).join('')}<td class="n ${dif(r) > 0 ? 'w' : dif(r) < 0 ? 'l' : ''}">${dif(r) > 0 ? '+' : ''}${pgMode() ? dif(r).toFixed(1) : Math.round(dif(r))}</td></tr>`).join('')}
+      ${sorted.map((r, i) => `<tr class="click ${r.t.tid === st.user ? 'me' : ''}" data-a="team" data-t="${r.t.tid}"><td class="n mute">${i + 1}</td><td class="sticky nw"><span class="mbadge" style="background:${tcol(r.t.tid)}">${esc(r.t.abbr)}</span> <span class="hide-s">${esc(r.t.name)}</span></td><td class="n">${r.X.t.gp}</td><td class="n">${r.X.w}-${r.X.t.gp - r.X.w}</td>${cols.map(c => sxTd(c, r.S, srt)).join('')}<td class="n ${dif(r) > 0 ? 'w' : dif(r) < 0 ? 'l' : ''}">${dif(r) > 0 ? '+' : ''}${pgMode() ? dif(r).toFixed(1) : Math.round(dif(r))}</td></tr>`).join('')}
       </tbody></table></div>${x.tm === 'opp' ? '<p class="small mute" style="margin:10px 0 0">Lo que han hecho los rivales contra cada equipo: en puntos, porcentajes y pérdidas, cuanto menos, mejor defensa.</p>' : ''}</div>`;
   }
 
@@ -790,8 +863,14 @@
       <div class="card"><h3>Elecciones de draft</h3><p>${st.picks.filter(k => k.tid === t.tid).map(k => esc(N.pickName(st, k))).join(' · ') || 'Ninguna'}</p></div>`;
   };
 
-  VIEWS.history = () => `<div class="head"><div><h1>Historial</h1></div></div>
-    ${st.history.length ? `<div class="card"><div class="scroll"><table><thead><tr><th>Temporada</th><th>Campeón</th><th>Finalista</th><th class="n">Serie</th><th>MVP</th><th>Rookie del año</th><th>Mejor defensor</th></tr></thead><tbody>${st.history.map(h => `<tr class="${h.champ === st.user ? 'me' : ''}"><td>${SL(h.s)}</td><td><b>${tname(T(h.champ))}</b></td><td>${esc(T(h.runner).abbr)}</td><td class="n">${h.score}</td><td>${h.mvp ? esc(h.mvp.n + ' (' + h.mvp.t + ')') : '—'}</td><td>${h.roy ? esc(h.roy.n + ' (' + h.roy.t + ')') : '—'}</td><td>${h.dpoy ? esc(h.dpoy.n + ' (' + h.dpoy.t + ')') : '—'}</td></tr>`).join('')}</tbody></table></div></div>` : '<p class="mute">Todavía no se ha completado ninguna temporada.</p>'}`;
+  VIEWS.history = () => {
+    const arc = s => (st.archive || []).find(a => a.s === s);
+    const rows = sxSeasons().filter(s => s !== st.season).map(s => ({ s, h: st.history.find(x => x.s === s), a: arc(s) }));
+    const mine = r => { if (!r.a) return '<span class="mute">—</span>'; const t = r.a.teams[r.a.user]; return `${esc(t.abbr)} <b>${t.w}-${t.l}</b>`; };
+    const best = r => { if (!r.a) return '—'; const t = r.a.teams.slice().sort((x, y) => y.w - x.w)[0]; return `${esc(t.abbr)} ${t.w}-${t.l}`; };
+    return `<div class="head"><div><h1>Historial</h1><p>Campeones, premios y estadísticas de cada temporada terminada. Pulsa en una temporada para ver todas sus estadísticas.</p></div></div>
+    ${rows.length ? `<div class="card"><div class="scroll"><table><thead><tr><th>Temporada</th><th>Campeón</th><th>Finalista</th><th class="n">Serie</th><th class="hide-s">Mejor balance</th><th>MVP</th><th class="hide-s">Rookie del año</th><th class="hide-s">Mejor defensor</th><th>Tu equipo</th></tr></thead><tbody>${rows.map(({ s, h, a }) => `<tr class="${h && h.champ === (a ? a.user : st.user) ? 'me' : ''}"><td class="nw"><a href="#" class="pl" data-a="histstats" data-s="${s}" title="Ver las estadísticas de esa temporada"><b>${SL(s)}</b> ›</a></td><td>${h ? `<b>${tname(T(h.champ))}</b>` : '—'}</td><td>${h ? esc(T(h.runner).abbr) : '—'}</td><td class="n">${h ? h.score : '—'}</td><td class="hide-s nw">${best({ a })}</td><td>${h && h.mvp ? esc(h.mvp.n + ' (' + h.mvp.t + ')') : '—'}</td><td class="hide-s">${h && h.roy ? esc(h.roy.n + ' (' + h.roy.t + ')') : '—'}</td><td class="hide-s">${h && h.dpoy ? esc(h.dpoy.n + ' (' + h.dpoy.t + ')') : '—'}</td><td class="nw">${mine({ a })}</td></tr>`).join('')}</tbody></table></div></div>` : '<p class="mute">Todavía no se ha completado ninguna temporada.</p>'}`;
+  };
 
   VIEWS.rules = () => {
     const c = N.capFor(st.season), ex = N.exceptions(st.season);
@@ -871,8 +950,31 @@
       ${scouted ? '<p class="small mute">Atributos según el informe de los ojeadores: pueden no ser exactos.</p>' : ''}
       <h3 style="margin-top:16px">Contrato</h3><p>${contract || '—'} ${statusTags(p)}</p>
       <div class="row">${acts.join('')}</div>
-      ${S.gp ? `<h3 style="margin-top:16px">Temporada ${SL(st.season)}</h3><div class="scroll"><table><thead><tr><th class="n">PJ</th><th class="n">MIN</th><th class="n">PTS</th><th class="n">REB</th><th class="n">AST</th><th class="n">ROB</th><th class="n">TAP</th><th class="n">TC%</th><th class="n">T3%</th><th class="n">TL%</th></tr></thead><tbody><tr><td class="n">${S.gp}</td><td class="n">${pg(S, 'min')}</td><td class="n">${pg(S, 'pts')}</td><td class="n">${reb(S)}</td><td class="n">${pg(S, 'ast')}</td><td class="n">${pg(S, 'stl')}</td><td class="n">${pg(S, 'blk')}</td><td class="n">${pct(S.fgm, S.fga)}</td><td class="n">${pct(S.tpm, S.tpa)}</td><td class="n">${pct(S.ftm, S.fta)}</td></tr></tbody></table></div>` : ''}
-      ${car.length ? `<h3 style="margin-top:16px">Trayectoria</h3><div class="scroll"><table><thead><tr><th>Temp.</th><th>Eq.</th><th class="n">PJ</th><th class="n">PTS</th><th class="n">REB</th><th class="n">AST</th><th class="n">TC%</th></tr></thead><tbody>${car.map(c => `<tr><td>${SL(c.s)}</td><td>${esc(c.t)}</td><td class="n">${c.st.gp}</td><td class="n">${pg(c.st, 'pts')}</td><td class="n">${reb(c.st)}</td><td class="n">${pg(c.st, 'ast')}</td><td class="n">${pct(c.st.fgm, c.st.fga)}</td></tr>`).join('')}</tbody></table></div>` : ''}`);
+      ${careerHtml(p)}`);
+  }
+
+  // trayectoria: una fila por temporada (incluida la actual) y la suma de la carrera
+  const CAR_COLS = ['gp', 'gs', 'min', 'pts', 'reb', 'ast', 'stl', 'blk', 'tov', 'fgp', 'tpp', 'ftp', 'ts'];
+  function careerHtml(p) {
+    const ph = ui.pcar.ph, mode = ui.pcar.mode;
+    const rows = p.career.map(c => ({ s: c.s, t: c.t, S: ph === 'p' ? c.po : c.st })).filter(r => r.S && r.S.gp);
+    const cur = ph === 'p' ? p.pstats : p.stats;
+    if (cur && cur.gp) rows.push({ s: st.season, t: p.tid >= 0 ? T(p.tid).abbr : '-', S: cur, now: true });
+    const hasPo = p.career.some(c => c.po && c.po.gp) || (p.pstats && p.pstats.gp);
+    if (!rows.length && !hasPo) return '';
+    const cols = CAR_COLS.map(k => SCOLS.find(c => c.k === k));
+    const tot = rows.reduce((A, r) => addS(A, r.S), N.emptyStats());
+    const keep = ui.sx.mode; ui.sx.mode = mode;
+    const line = (lab, t, S, cls = '') => `<tr class="${cls}"><td class="nw">${lab}</td><td>${esc(t)}</td>${cols.map(c => `<td class="n ${c.hs ? 'hide-s' : ''}">${colTxt(c, S)}</td>`).join('')}</tr>`;
+    const seg = (k, opts) => `<div class="tabs" role="group">${opts.map(o => `<button class="${ui.pcar[k] === o[0] ? 'on' : ''}" data-a="pcar" data-id="${p.pid}" data-k="${k}" data-v="${o[0]}" aria-pressed="${ui.pcar[k] === o[0]}">${o[1]}</button>`).join('')}</div>`;
+    const html = `<div class="spread" style="margin-top:18px"><h3 style="margin:0">Trayectoria</h3><div class="row">${hasPo ? seg('ph', [['r', 'Fase regular'], ['p', 'Playoffs']]) : ''}${seg('mode', [['pg', 'Por partido'], ['tot', 'Totales']])}</div></div>
+      ${rows.length ? `<div class="scroll"><table><thead><tr><th>Temp.</th><th>Eq.</th>${cols.map(c => `<th class="n ${c.hs ? 'hide-s' : ''}" title="${esc(c.t)}">${c.l}</th>`).join('')}</tr></thead><tbody>
+        ${rows.map(r => line(SL(r.s) + (r.now ? ' <span class="tag">en curso</span>' : ''), r.t === '-' ? 'AL' : r.t, r.S)).join('')}
+        ${rows.length > 1 ? line('<b>Carrera</b>', rows.length + ' temp.', tot, 'cut-top') : ''}</tbody></table></div>
+        <p class="small mute" style="margin:6px 0 0">Carrera: <b>${Math.round(tot.pts)}</b> puntos, <b>${Math.round(tot.orb + tot.drb)}</b> rebotes, <b>${Math.round(tot.ast)}</b> asistencias, <b>${Math.round(tot.stl)}</b> robos y <b>${Math.round(tot.blk)}</b> tapones en <b>${tot.gp}</b> partidos${ph === 'p' ? ' de playoffs' : ''}.</p>`
+      : '<p class="mute">Sin partidos de playoffs.</p>'}`;
+    ui.sx.mode = keep;
+    return html;
   }
 
   function negModal(id, mode, msg) {
@@ -1027,6 +1129,8 @@
   const ACT = {
     go: el => { closeModal(); if (el.dataset.v === 'trade' && st.phase === 'playoffs') toast('Mercado cerrado durante los playoffs.'); go(el.dataset.v); },
     close: () => closeModal(),
+    histstats: el => { ui.sx.season = el.dataset.s; ui.sx.tab = 'leaders'; ui.sx.ph = 'r'; ui.sx.team = ''; ui.sx.page = 0; go('stats'); },
+    pcar: el => { const d = $('.dlg'), y = d ? d.scrollTop : 0; ui.pcar[el.dataset.k] = el.dataset.v; playerModal(+el.dataset.id); const d2 = $('.dlg'); if (d2) d2.scrollTop = y; },
     sxset: el => { const k = el.dataset.k; ui.sx[k] = el.dataset.v; ui.sx.page = 0; render(); },
     sxsort: el => { const k = el.dataset.k, c = SCOLS.find(z => z.k === k); ui.sx.ps = { k, d: ui.sx.ps.k === k ? -ui.sx.ps.d : (c && c.low ? 1 : -1) }; ui.sx.page = 0; render(); },
     sxtsort: el => { const k = el.dataset.k; ui.sx.ts = { k, d: ui.sx.ts.k === k ? -ui.sx.ts.d : (['drtg', 'oefg', 'tovp', 'tov', 'pf'].includes(k) ? 1 : -1) }; render(); },
