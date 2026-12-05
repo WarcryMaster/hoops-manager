@@ -282,4 +282,5 @@ tr.cut td{border-bottom:2px solid var(--line2)}
 }
 @media(prefers-reduced-motion:no-preference){.ev.new{animation:in .35s ease-out}@keyframes in{from{background:color-mix(in srgb,var(--or) 25%,transparent)}to{background:transparent}}}
 
+.mbadge{display:inline-grid;place-items:center;min-width:34px;height:22px;padding:0 4px;border-radius:11px;color:#fff;font:700 12.5px 'Barlow Condensed',sans-serif;vertical-align:middle}
 .nat{font-size:12px;font-weight:600;letter-spacing:.04em;color:var(--mute)}

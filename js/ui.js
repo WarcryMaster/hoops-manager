@@ -1,7 +1,7 @@
 // Interfaz: vistas, acciones del usuario, partido en directo y guardado.
 {
   const N = window.NBA;
-  const KEY = 'hoopsmgr.save.v1';
+  const OLD_KEY = 'hoopsmgr.save.v1'; // guardado único de versiones anteriores
   let st = null, live = null;
   const ui = { sort: { k: 'ovr', d: -1 }, tr: { tid: null, a: [], b: [], pa: [], pb: [] }, teamView: null, faPos: '', faNat: '', stat: 'pts', tab: 'feed', speed: 400, timer: null, neg: null, newTeam: null, diff: 1, lastView: null };
   const $ = s => document.querySelector(s);
@@ -38,11 +38,90 @@
   const SL = s => N.seasonLabel(s);
 
   // ---------- guardado ----------
+  // Cada partida vive en su propia ranura (ui.slot) de HoopsStore. Se guarda sola tras cada acción:
+  // las escrituras se encadenan para que nunca haya dos a la vez y siempre se guarde el último estado.
+  const S = window.HoopsStore;
   const replacer = (k, v) => k === 'pmap' ? undefined : v;
-  function persist() { try { localStorage.setItem(KEY, JSON.stringify(st, replacer)); } catch (e) { /* sin almacenamiento */ } }
-  function loadSaved() { try { const s = localStorage.getItem(KEY); return s ? JSON.parse(s) : null; } catch (e) { return null; } }
+  const PH = { regular: 'Fase regular', playoffs: 'Playoffs', draft: 'Draft', resign: 'Renovaciones', fa: 'Agencia libre', preseason: 'Pretemporada' };
+  const defName = s => s.teams[s.user].city + ' ' + s.teams[s.user].name + ' · ' + SL(s.season);
+  function metaOf(id, s) {
+    const t = s.teams[s.user];
+    return { id, name: s.saveName || defName(s), tid: t.tid, team: t.city + ' ' + t.name, abbr: t.abbr, season: s.season, phase: s.phase, w: t.w, l: t.l, created: s.created || Date.now(), updated: Date.now() };
+  }
+  const saver = { dirty: false, run: null };
+  function persist() {
+    if (!st || !ui.slot) return;
+    if (ui.stale) { toast('Esta pestaña no guarda: la partida se ha abierto en otra pestaña.'); return; }
+    saver.dirty = true;
+    if (!saver.run) saver.run = flush().finally(() => { saver.run = null; });
+  }
+  async function flush() {
+    while (saver.dirty && st && ui.slot && !ui.stale) {
+      saver.dirty = false;
+      const id = ui.slot, json = JSON.stringify(st, replacer), meta = metaOf(id, st);
+      try {
+        await S.save(meta, json);
+        meta.size = json.length; ui.saveErr = null; upsertMeta(meta);
+        chan?.postMessage({ saved: id, by: TAB });
+        if (!ui.askedPersist) { ui.askedPersist = true; S.persist(); }
+      } catch (e) {
+        ui.saveErr = e && e.name === 'QuotaExceededError' ? 'No queda espacio en el navegador. Borra o descarga partidas antiguas.' : (e && e.message) || 'Error desconocido';
+        toast('No se ha podido guardar la partida: ' + ui.saveErr);
+        return;
+      }
+    }
+  }
+  const idle = () => saver.run || Promise.resolve();
+  function upsertMeta(m) { ui.saves = (ui.saves || []).filter(x => x.id !== m.id); ui.saves.unshift(m); }
+  async function refreshSaves() { try { ui.saves = await S.list(); } catch (e) { ui.saves = ui.saves || []; } }
   function useState(s) { st = s; st.pmap = {}; N.fixNames(st); }
-  window.claude?.hot?.snapshot?.(() => st ? { st: JSON.parse(JSON.stringify(st, replacer)) } : {});
+  // abre una partida en memoria y resetea el estado de interfaz que pertenece a la anterior
+  function openGame(s, id) {
+    useState(s); ui.slot = id; live = null; ui.stale = false; ui.saveErr = null;
+    ui.tr = { tid: null, a: [], b: [], pa: [], pb: [] }; ui.teamView = null; ui.neg = null; ui.groupLast = {};
+    pref('last', id);
+  }
+  async function loadSlot(id) {
+    await idle();
+    let s = null;
+    try { s = await S.load(id); } catch (e) { /* abajo */ }
+    if (!s || !s.teams) { toast('No se ha podido abrir esa partida.'); await refreshSaves(); render(); return; }
+    closeModal(); openGame(s, id); render();
+  }
+  async function newSlot(s, name) {
+    await idle();
+    s.saveName = name || s.saveName || defName(s); s.created = Date.now();
+    openGame(s, S.newId());
+  }
+  async function toMenu() { await idle(); st = null; live = null; ui.slot = null; pref('last', ''); closeModal(); await refreshSaves(); render(); }
+  function download(json, name) {
+    const slug = String(name || 'partida').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
+    a.download = 'hoops-' + slug + '.json';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  }
+  async function importText(txt) {
+    let s;
+    try { s = JSON.parse(txt); } catch (e) { s = null; }
+    if (!s || !s.teams || !s.players || s.user == null || !s.teams[s.user]) { toast('Ese archivo o texto no es una partida válida.'); return; }
+    await newSlot(s, (s.saveName || defName(s)) + ' (importada)');
+    closeModal(); after(); toast('Partida importada como nueva ranura.');
+  }
+  // misma partida abierta en otra pestaña: la última que guarda manda y esta deja de guardar
+  const TAB = Math.random().toString(36).slice(2);
+  const chan = window.BroadcastChannel ? new BroadcastChannel('hoopsmgr') : null;
+  if (chan) chan.onmessage = e => {
+    const d = e.data || {};
+    if (d.by === TAB) return;
+    if (d.saved && d.saved === ui.slot && !ui.stale) {
+      ui.stale = true;
+      modal(`<h2>Partida abierta en otra pestaña</h2><p>Esta partida se acaba de guardar desde otra pestaña. Para no sobrescribir esos cambios, esta pestaña ha dejado de guardar.</p><div class="row"><button class="btn or" data-a="loadslot" data-id="${esc(d.saved)}">Cargar la versión más reciente</button><button class="btn" data-a="menu">Ir al menú de partidas</button></div>`, true);
+    }
+    if (d.saved || d.removed) refreshSaves().then(() => { if (!st || st.view === 'save') render(); });
+  };
+  window.claude?.hot?.snapshot?.(() => st ? { st: JSON.parse(JSON.stringify(st, replacer)), slot: ui.slot } : {});
 
   // ---------- utilidades de interfaz ----------
   function toast(t) { const el = $('#toast'); el.textContent = t; el.hidden = false; clearTimeout(toast.h); toast.h = setTimeout(() => el.hidden = true, 3600); }
@@ -141,7 +220,7 @@
       <div class="shell">
         <nav class="nav" aria-label="Secciones">${GROUPS.map(g => g === '-' ? '<div class="sep"></div>' : navItem(g)).join('')}
           <div class="grow"></div><div class="sep"></div>
-          <a href="#" data-a="go" data-v="save" class="${st.view === 'save' ? 'on' : ''}" title="Partida">${ico('save')}<span class="lab">Partida</span></a>
+          <a href="#" data-a="go" data-v="save" class="${st.view === 'save' ? 'on' : ''}" title="Partidas">${ico('save')}<span class="lab">Partidas</span></a>
           <button data-a="theme" title="Cambiar a tema ${light ? 'oscuro' : 'claro'}">${ico(light ? 'moon' : 'sun')}<span class="lab">Tema ${light ? 'oscuro' : 'claro'}</span></button>
         </nav>
         <main id="main">${subs.length > 1 ? `<nav class="subnav" aria-label="${cur.label}">${subs.map(x => `<a href="#" data-a="go" data-v="${x[0]}" class="${st.view === x[0] ? 'on' : ''}">${x[1]}</a>`).join('')}</nav>` : ''}<div class="page" id="page">${(VIEWS[st.view] || VIEWS.home)()}</div></main>
@@ -153,8 +232,20 @@
   }
 
   // ---------- pantalla de inicio ----------
+  const when = t => t ? new Date(t).toLocaleString('es-ES', { dateStyle: 'short', timeStyle: 'short' }) : '—';
+  const kb = n => !n ? '—' : n >= 1073741824 ? (n / 1073741824).toFixed(1).replace('.', ',') + ' GB' : n >= 1048576 ? (n / 1048576).toFixed(1).replace('.', ',') + ' MB' : Math.round(n / 1024) + ' KB';
+  function savesTable(list, cur) {
+    return `<div class="scroll"><table><thead><tr><th>Partida</th><th>Equipo</th><th>Temp.</th><th class="n">Balance</th><th class="hide-s">Fase</th><th class="hide-s">Guardada</th><th class="n hide-s">Tamaño</th><th></th></tr></thead><tbody>
+      ${list.map(m => `<tr class="${m.id === cur ? 'me' : ''}"><td><b>${esc(m.name)}</b>${m.id === cur ? ' <span class="tag or">Abierta</span>' : ''}</td><td class="nw"><span class="mbadge" style="background:${tcol(m.tid)}">${esc(m.abbr)}</span> <span class="hide-s">${esc(m.team)}</span></td><td class="nw">${SL(m.season)}</td><td class="n">${m.w}-${m.l}</td><td class="hide-s">${PH[m.phase] || ''}</td><td class="hide-s nw">${when(m.updated)}</td><td class="n hide-s">${kb(m.size)}</td>
+        <td class="nw">${m.id === cur ? '' : `<button class="btn sm or" data-a="loadslot" data-id="${esc(m.id)}">Cargar</button> `}<button class="btn sm" data-a="dlslot" data-id="${esc(m.id)}" title="Descargar una copia en un archivo">Descargar</button> <button class="btn sm danger" data-a="askdel" data-id="${esc(m.id)}">Borrar</button></td></tr>`).join('')}
+    </tbody></table></div>`;
+  }
+  const importCard = (open) => `<details class="card" ${open ? 'open' : ''}><summary><b>Importar una partida</b></summary>
+    <p class="small mute">Desde un archivo descargado antes (.json) o pegando el texto copiado. Se añade como una partida nueva: no sustituye a ninguna.</p>
+    <p><label class="btn" style="cursor:pointer">Elegir archivo…<input type="file" accept=".json,application/json,text/plain" data-a="impfile" hidden></label></p>
+    <textarea id="imp" aria-label="Texto de la partida" placeholder="…o pega aquí el texto de la partida"></textarea><p><button class="btn" data-a="import">Importar texto</button></p></details>`;
   function startView() {
-    const saved = loadSaved();
+    const saves = ui.saves || [];
     if (!ui.preview) ui.preview = N.newLeague(0, 1);
     const L = ui.preview;
     const conf = c => L.teams.filter(t => t.conf === c).map(t => {
@@ -165,16 +256,17 @@
     }).join('');
     return `<div class="hero"><div><h1>Hoops Manager</h1><p style="max-width:62ch;margin:0">Dirige una franquicia de una liga profesional de 30 equipos con las reglas salariales de la NBA: tope, impuesto de lujo, aprons, excepciones, derechos Bird, draft con lotería y traspasos con igualación de salarios. Todos los partidos se juegan en texto, posesión a posesión.</p></div></div>
     <div class="start">
-      ${saved ? `<div class="card spread" style="margin-bottom:18px"><div><h3>Partida guardada</h3><span class="mute">${esc(saved.teams[saved.user].city + ' ' + saved.teams[saved.user].name)} · ${SL(saved.season)} · ${saved.teams[saved.user].w}-${saved.teams[saved.user].l}</span></div><button class="btn or" data-a="loadsave">Continuar partida</button></div>` : ''}
-      <div class="spread"><h2>Elige tu equipo</h2><div class="row">
+      ${saves.length ? `<div class="card" style="margin-bottom:22px"><h2>Tus partidas (${saves.length})</h2>${savesTable(saves, null)}</div>` : ''}
+      <h2>Nueva partida</h2>
+      <div class="spread" style="margin-bottom:8px"><div class="row"><label for="newname">Nombre</label><input id="newname" type="text" maxlength="60" data-a="newname" value="${esc(ui.newName || '')}" placeholder="${ui.newTeam != null ? esc(ui.preview.teams[ui.newTeam].city + ' ' + ui.preview.teams[ui.newTeam].name + ' · ' + SL(ui.preview.season)) : 'Se pone solo si lo dejas vacío'}" style="width:min(320px,70vw)"></div><div class="row">
         <label for="diff">Dificultad en traspasos</label>
         <select id="diff" data-a="diff"><option value="0" ${ui.diff == 0 ? 'selected' : ''}>Fácil</option><option value="1" ${ui.diff == 1 ? 'selected' : ''}>Normal</option><option value="2.5" ${ui.diff == 2.5 ? 'selected' : ''}>Difícil</option></select>
         <button class="btn" data-a="reroll">Generar otra liga</button>
-        <button class="btn or" data-a="newgame" ${ui.newTeam == null ? 'disabled' : ''}>Empezar como manager</button></div></div>
+        <button class="btn or" data-a="newgame" ${ui.newTeam == null ? 'disabled' : ''}>${ui.newTeam == null ? 'Elige un equipo' : 'Empezar con ' + esc(ui.preview.teams[ui.newTeam].abbr)}</button></div></div>
       <p class="mute small">Equipos y jugadores ficticios. El nivel es la media ponderada de los 10 mejores.</p>
       <h3>Conferencia Este</h3><div class="teams">${conf('E')}</div>
       <h3 style="margin-top:18px">Conferencia Oeste</h3><div class="teams">${conf('W')}</div>
-      <details class="card" style="margin-top:20px"><summary><b>Importar una partida</b></summary><p class="small mute">Pega aquí el texto exportado desde la sección Partida.</p><textarea id="imp"></textarea><button class="btn" data-a="import">Importar</button></details>
+      <div style="margin-top:20px">${importCard(false)}</div>
     </div>`;
   }
 
@@ -559,10 +651,36 @@
     </div>`;
   };
 
-  VIEWS.save = () => `<div class="head"><div><h1>Partida</h1><p>La partida se guarda sola en este navegador después de cada acción.</p></div></div>
-    <div class="grid2"><div class="card"><h3>Exportar</h3><p class="small mute">Copia este texto para guardar la partida en otro sitio o pasarla a otro dispositivo.</p><button class="btn or" data-a="export">Copiar partida</button></div>
-    <div class="card"><h3>Importar</h3><textarea id="imp" aria-label="Texto de la partida"></textarea><button class="btn" data-a="import">Cargar este texto</button></div></div>
-    <div class="card" style="margin-top:16px"><h3>Nueva partida</h3><p class="small mute">Empieza otra liga desde cero. La actual se perderá si no la has exportado.</p><button class="btn danger" data-a="askreset">Empezar de nuevo</button></div>`;
+  VIEWS.save = () => {
+    const saves = ui.saves || [];
+    const cur = saves.find(m => m.id === ui.slot), others = saves.filter(m => m.id !== ui.slot);
+    if (!ui.usageAt || Date.now() - ui.usageAt > 5000) { ui.usageAt = Date.now(); S.usage().then(x => { ui.usage = x; if (st && st.view === 'save') render(); }); }
+    const us = ui.usage || {};
+    const status = ui.stale ? '<span class="l">No se guarda: esta partida se ha abierto en otra pestaña.</span>'
+      : ui.saveErr ? `<span class="l">Error al guardar: ${esc(ui.saveErr)}</span>`
+      : cur ? `<span class="ok">Guardada automáticamente · ${when(cur.updated)}</span>` : '<span class="mute">Guardando…</span>';
+    return `<div class="head"><div><h1>Partidas</h1><p>Cada partida se guarda sola en este navegador después de cada acción. Puedes tener tantas como quieras.</p></div>
+      <div class="row"><button class="btn or" data-a="menu">Nueva partida o cambiar de partida</button></div></div>
+    <div class="grid2"><div class="card"><h3>Partida actual</h3>
+      <p class="row"><label for="savename">Nombre</label><input id="savename" type="text" maxlength="60" value="${esc(st.saveName || defName(st))}" style="flex:1;min-width:180px"><button class="btn" data-a="rename">Renombrar</button></p>
+      <table><tbody>
+        <tr><td class="mute">Equipo</td><td>${tname(T(st.user))} · ${T(st.user).w}-${T(st.user).l}</td></tr>
+        <tr><td class="mute">Momento</td><td>${esc(phaseText())}</td></tr>
+        <tr><td class="mute">Creada</td><td>${when(st.created)}</td></tr>
+        <tr><td class="mute">Estado</td><td>${status}</td></tr>
+        <tr><td class="mute">Tamaño</td><td>${kb(cur && cur.size)}</td></tr></tbody></table>
+      <div class="row" style="margin-top:12px"><button class="btn" data-a="dlslot" data-id="${esc(ui.slot)}">Descargar copia (.json)</button><button class="btn" data-a="dup">Guardar una copia aparte</button><button class="btn" data-a="export">Copiar como texto</button></div>
+      <p class="small mute">«Guardar una copia aparte» crea otra partida con el estado actual, útil antes de un traspaso arriesgado o del draft. Sigues jugando en esta.</p>
+      <div class="row"><button class="btn danger" data-a="askdel" data-id="${esc(ui.slot)}">Borrar esta partida</button></div></div>
+    <div>${importCard(true)}
+      <div class="card"><h3>Almacenamiento del navegador</h3><table><tbody>
+        <tr><td class="mute">Dónde</td><td>${S.kind === 'idb' ? 'IndexedDB' : 'localStorage (espacio limitado a unos 5 MB)'}</td></tr>
+        ${us.used != null ? `<tr><td class="mute">Ocupado</td><td>${kb(us.used)}${us.quota ? ' de ' + kb(us.quota) + ' disponibles' : ''}</td></tr>` : ''}
+        <tr><td class="mute">Persistente</td><td>${us.persisted ? '<span class="ok">Sí</span>: el navegador no borrará las partidas aunque le falte espacio' : 'No: si al navegador le falta espacio podría borrar datos de este sitio'}</td></tr></tbody></table>
+        ${us.persisted ? '' : '<p class="row" style="margin-top:10px"><button class="btn" data-a="askpersist">Pedir almacenamiento persistente</button></p>'}
+        <p class="small mute">Borrar los datos de navegación de este sitio borra también las partidas. Para no perder nada, descarga copias de vez en cuando.</p></div></div></div>
+    <div class="card" style="margin-top:16px"><h3>Otras partidas en este navegador</h3>${others.length ? savesTable(others, ui.slot) : '<p class="mute">No hay más partidas. Usa «Nueva partida o cambiar de partida» para empezar otra sin perder esta.</p>'}</div>`;
+  };
 
   // ---------- modales ----------
   function playerModal(id) {
@@ -751,17 +869,50 @@
     sim: el => simUntil(el.dataset.k),
     pickteam: el => { ui.newTeam = +el.dataset.t; render(); },
     reroll: () => { ui.preview = N.newLeague(0, 1); ui.newTeam = null; render(); },
-    newgame: () => {
-      const L = ui.preview; L.user = ui.newTeam; L.difficulty = +ui.diff;
-      useState(L); ui.preview = null;
+    newgame: async () => {
+      const L = ui.preview; if (!L || ui.newTeam == null) return;
+      const nb = $('#newname'); if (nb) ui.newName = nb.value;
+      L.user = ui.newTeam; L.difficulty = +ui.diff;
+      await newSlot(L, (ui.newName || '').trim()); ui.preview = null; ui.newName = ''; ui.newTeam = null;
       N.mail(st, { k: 'board', t: 'Bienvenido a ' + T(st.user).city, b: 'La junta te da el control deportivo de ' + T(st.user).city + ' ' + T(st.user).name + '. Revisa la plantilla, la hoja salarial y el mercado. Cuando quieras, comienza la temporada con el botón Continuar.' });
       st.view = 'home'; after();
     },
-    loadsave: () => { useState(loadSaved()); render(); },
-    import: () => { try { const s = JSON.parse($('#imp').value); if (!s.teams || !s.players) throw 0; useState(s); live = null; after(); toast('Partida cargada.'); } catch (e) { toast('El texto no es una partida válida.'); } },
+    import: () => importText($('#imp').value),
     export: async () => { try { await navigator.clipboard.writeText(JSON.stringify(st, replacer)); toast('Partida copiada al portapapeles.'); } catch (e) { modal(`<h2>Copia este texto</h2><textarea readonly style="min-height:300px">${esc(JSON.stringify(st, replacer))}</textarea>`); } },
-    askreset: () => modal(`<h2>¿Empezar de nuevo?</h2><p>Se borrará la partida guardada en este navegador.</p><div class="row"><button class="btn danger" data-a="reset">Sí, nueva partida</button><button class="btn" data-a="close">Cancelar</button></div>`, true),
-    reset: () => { try { localStorage.removeItem(KEY); } catch (e) { } st = null; live = null; closeModal(); render(); },
+    loadslot: el => loadSlot(el.dataset.id),
+    menu: () => {
+      if (live && !live.game.over) return modal(`<h2>¿Salir del partido?</h2><p>Hay un partido en directo sin terminar. Si sales al menú de partidas, ese partido se perderá (el resto de la partida está guardado).</p><div class="row"><button class="btn danger" data-a="menu-yes">Salir igualmente</button><button class="btn" data-a="close">Volver</button></div>`, true);
+      toMenu();
+    },
+    'menu-yes': () => toMenu(),
+    dlslot: async el => {
+      const id = el.dataset.id;
+      if (id === ui.slot && st) return download(JSON.stringify(st, replacer), st.saveName || defName(st));
+      try { const raw = await S.loadRaw(id); const m = (ui.saves || []).find(x => x.id === id); if (!raw) throw 0; download(raw, m ? m.name : 'partida'); } catch (e) { toast('No se ha podido leer esa partida.'); }
+    },
+    askdel: el => {
+      const id = el.dataset.id, m = (ui.saves || []).find(x => x.id === id);
+      modal(`<h2>¿Borrar «${esc(m ? m.name : 'esta partida')}»?</h2><p>Se borrará de este navegador y <b>no se puede deshacer</b>. Si quieres conservarla, descárgala antes en un archivo.</p>
+        <div class="row"><button class="btn" data-a="dlslot" data-id="${esc(id)}">Descargar antes</button><button class="btn danger" data-a="delslot" data-id="${esc(id)}">Borrar definitivamente</button><button class="btn" data-a="close">Cancelar</button></div>`, true);
+    },
+    delslot: async el => {
+      const id = el.dataset.id;
+      await idle();
+      try { await S.remove(id); } catch (e) { toast('No se ha podido borrar: ' + ((e && e.message) || 'error')); return; }
+      chan?.postMessage({ removed: id, by: TAB });
+      if (id === ui.slot) { st = null; live = null; ui.slot = null; pref('last', ''); }
+      await refreshSaves(); closeModal(); render(); toast('Partida borrada.');
+    },
+    dup: async () => {
+      await idle();
+      const copy = JSON.parse(JSON.stringify(st, replacer));
+      copy.saveName = (st.saveName || defName(st)) + ' (copia)'; copy.created = Date.now();
+      const json = JSON.stringify(copy), m = metaOf(S.newId(), copy);
+      try { await S.save(m, json); m.size = json.length; await refreshSaves(); render(); toast('Copia guardada como «' + copy.saveName + '». Sigues en la partida original.'); }
+      catch (e) { toast('No se ha podido guardar la copia: ' + ((e && e.message) || 'error')); }
+    },
+    rename: () => { const v = ($('#savename').value || '').trim().slice(0, 60); st.saveName = v || defName(st); after(); toast('Partida renombrada.'); },
+    askpersist: async () => { const ok = await S.persist(); ui.usageAt = 0; toast(ok ? 'El navegador conservará las partidas aunque le falte espacio.' : 'El navegador no lo ha concedido. Descarga copias de seguridad de vez en cuando.'); render(); },
     player: el => playerModal(+el.dataset.id),
     team: el => { ui.teamView = +el.dataset.t; if (ui.teamView === st.user) go('squad'); else go('league'); },
     teamsel: el => { ui.teamView = +el.value; render(); },
@@ -857,7 +1008,7 @@
     const el = e.target.closest('[data-a]');
     if (!el) { if (e.target.id === 'modal') closeModal(); return; }
     const a = el.dataset.a;
-    if (['strat', 'mins', 'negamt', 'negyrs', 'fapos', 'fanat', 'trteam', 'teamsel', 'diff', 'ticket', 'autorot', 'trp', 'trk'].includes(a)) return; // los gestiona 'change'
+    if (['strat', 'mins', 'negamt', 'negyrs', 'fapos', 'fanat', 'trteam', 'teamsel', 'diff', 'ticket', 'autorot', 'trp', 'trk', 'newname', 'impfile'].includes(a)) return; // los gestiona 'change'
     if (el.tagName === 'A' || el.tagName === 'BUTTON') e.preventDefault();
     if (a === 'player' && e.target.closest('input')) return;
     if (el.tagName === 'TR' && e.target.closest('a,button,input')) { if (e.target.closest('[data-a]') !== el) return; }
@@ -877,6 +1028,8 @@
     if (a === 'trteam') { ui.tr = { tid: +el.value, a: ui.tr.a, b: [], pa: ui.tr.pa, pb: [] }; render(); return; }
     if (a === 'teamsel') { ui.teamView = +el.value; render(); return; }
     if (a === 'diff') { ui.diff = +el.value; return; }
+    if (a === 'newname') { ui.newName = el.value; return; }
+    if (a === 'impfile') { const f = el.files && el.files[0]; if (f) f.text().then(importText, () => toast('No se ha podido leer el archivo.')); el.value = ''; return; }
     if (a === 'ticket') { t.ticket = N.clamp(Math.round(+el.value || 100), 30, 400); after(); return; }
     if (a === 'trp' || a === 'trk') {
       const id = +el.dataset.id, side = el.dataset.s;
@@ -890,9 +1043,33 @@
   document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#modal').hidden) closeModal(); });
 
   // ---------- arranque ----------
-  function start(data) {
-    if (data && data.st) useState(data.st);
-    else { const s = loadSaved(); if (s && s.teams) useState(s); }
+  // pasa el guardado único de versiones anteriores a una ranura; si falla, la clave antigua se conserva
+  async function migrateOld() {
+    let raw = null;
+    try { raw = localStorage.getItem(OLD_KEY); } catch (e) { return; }
+    if (!raw) return;
+    let s;
+    try { s = JSON.parse(raw); } catch (e) { return; }
+    if (!s || !s.teams) return;
+    const id = S.newId();
+    s.saveName = s.saveName || defName(s); s.created = s.created || Date.now();
+    try {
+      await S.save(metaOf(id, s), JSON.stringify(s));
+      localStorage.removeItem(OLD_KEY);
+      if (!pref('last')) pref('last', id);
+    } catch (e) { /* sin espacio: se reintenta en la próxima carga */ }
+  }
+  async function start(data) {
+    busy('Cargando partidas…');
+    await S.init();
+    await migrateOld();
+    await refreshSaves();
+    if (data && data.st) { openGame(data.st, data.slot || S.newId()); if (!data.slot) persist(); }
+    else {
+      const last = pref('last');
+      if (last && ui.saves.some(m => m.id === last)) { try { const s = await S.load(last); if (s && s.teams) openGame(s, last); } catch (e) { /* menú */ } }
+    }
+    busy(false);
     render();
   }
   window.claude?.hot?.ready ? window.claude.hot.ready(start) : start(window.claude?.hot?.data ?? {});
