@@ -68,6 +68,16 @@
         }
       }
     });
+    // totales por equipo, propios (t) y del rival (o), separados en fase regular (r) y playoffs (p)
+    const tot = res.box.map(side => { const s = N.emptyStats(); for (const b of side) for (const k in s) s[k] += b[k] || 0; s.gp = 1; s.gs = 0; s.pm = 0; return s; });
+    [H, A].forEach((t, si) => {
+      const ph = playoff ? 'p' : 'r';
+      if (!t.tst) t.tst = {};
+      if (!t.tst[ph]) t.tst[ph] = { t: N.emptyStats(), o: N.emptyStats(), w: 0 };
+      const T = t.tst[ph];
+      for (const k in T.t) { T.t[k] += tot[si][k] || 0; T.o[k] += tot[1 - si][k] || 0; }
+      if (tot[si].pts > tot[1 - si].pts) T.w++;
+    });
     // finanzas: ingresos de taquilla del local
     if (!playoff || true) {
       const priceF = clamp(1 - (H.ticket - (95 + Math.round(H.pop * 4))) * 0.004, 0.55, 1.1);
@@ -461,7 +471,7 @@
     N.makePicks(st, st.season + 3);
     for (const p of st.players) if (p.tid === -2 && p.draftYear <= old + 1) { p.tid = -1; p.dem = N.demand(st, p); } // no elegidos → agentes libres
     N.makeDraftClass(st, st.season + 1);
-    for (const t of st.teams) { t.w = t.l = t.hw = t.hl = t.strk = 0; t.mleUsed = 0; t.mleType = null; t.hardCap = false; t.rev = 0; t.exp = 0; t.taxPaid = 0; }
+    for (const t of st.teams) { t.w = t.l = t.hw = t.hl = t.strk = 0; t.tst = null; t.mleUsed = 0; t.mleType = null; t.hardCap = false; t.rev = 0; t.exp = 0; t.taxPaid = 0; }
     st.po = null; st.draft = null; st.awardsNow = null;
     if (changes.length) {
       const up = changes.filter(c => c[1] >= 3).map(c => N.name(c[0]) + ' (+' + c[1] + ')');

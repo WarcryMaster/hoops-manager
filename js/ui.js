@@ -480,14 +480,163 @@
     return `<div class="head"><div><h1>Playoffs ${SL(st.season)}</h1><p>${esc(STAGE[st.po.stage])}</p></div></div><div class="grid3">${groups.map(([lab, f]) => { const ss = all.filter(f); return ss.length ? `<div class="card"><h3>${lab}</h3><table><tbody>${ss.map(ser).join('')}</tbody></table></div>` : ''; }).join('')}</div>`;
   };
 
-  VIEWS.stats = () => {
-    const cats = [['pts', 'Puntos'], ['reb', 'Rebotes'], ['ast', 'Asistencias'], ['stl', 'Robos'], ['blk', 'Tapones'], ['tpm', 'Triples'], ['fgp', '% de campo'], ['tpp', '% de triple'], ['min', 'Minutos']];
-    const maxGp = Math.max(1, ...st.teams.map(t => t.w + t.l));
-    const pool = st.players.filter(p => p.tid >= 0 && p.stats.gp >= Math.max(1, maxGp * 0.4));
-    const v = (p, k) => { const S = p.stats; if (k === 'reb') return (S.orb + S.drb) / S.gp; if (k === 'fgp') return S.fga >= 6 * S.gp ? S.fgm / S.fga * 100 : -1; if (k === 'tpp') return S.tpa >= 3 * S.gp ? S.tpm / S.tpa * 100 : -1; return S[k] / S.gp; };
-    return `<div class="head"><div><h1>Estadísticas ${SL(st.season)}</h1><p>Líderes por partido (mínimo ${Math.ceil(maxGp * 0.4)} partidos).</p></div></div>
-    ${pool.length ? `<div class="grid3">${cats.map(([k, lab]) => `<div class="card"><h3>${lab}</h3><table><tbody>${pool.slice().sort((a, b) => v(b, k) - v(a, k)).slice(0, 10).map((p, i) => `<tr class="${p.tid === st.user ? 'me' : ''}"><td>${i + 1}</td><td>${plink(p)} <span class="small mute">${esc(T(p.tid).abbr)}</span></td><td class="n"><b>${v(p, k).toFixed(1)}</b></td></tr>`).join('')}</tbody></table></div>`).join('')}</div>` : '<p class="mute">Las estadísticas aparecerán cuando empiece la temporada.</p>'}`;
+  // ---------- panel de estadísticas ----------
+  ui.sx = { tab: 'leaders', ph: 'r', mode: 'pg', team: '', pos: '', qual: true, ps: { k: 'pts', d: -1 }, ts: { k: 'pts', d: -1 }, tm: 'own', page: 0 };
+  const SX_PAGE = 50;
+  // métricas derivadas de una línea de totales (sirven para jugadores y equipos)
+  const D = {
+    reb: S => S.orb + S.drb,
+    fgp: S => S.fga ? S.fgm / S.fga * 100 : null,
+    tpp: S => S.tpa ? S.tpm / S.tpa * 100 : null,
+    ftp: S => S.fta ? S.ftm / S.fta * 100 : null,
+    efg: S => S.fga ? (S.fgm + 0.5 * S.tpm) / S.fga * 100 : null,
+    ts: S => S.fga + 0.44 * S.fta ? S.pts / (2 * (S.fga + 0.44 * S.fta)) * 100 : null,
+    val: S => S.pts + S.orb + S.drb + S.ast + S.stl + S.blk - (S.fga - S.fgm) - (S.fta - S.ftm) - S.tov,
+    poss: S => S.fga - S.orb + S.tov + 0.44 * S.fta
   };
+  const raw = k => S => S[k];
+  // cnt: se divide por partidos en modo «por partido»; ma: se muestra anotados-intentados; min: intentos mínimos para clasificar en porcentajes
+  const SCOLS = [
+    { k: 'gp', l: 'PJ', t: 'Partidos jugados', v: raw('gp'), p: 1 },
+    { k: 'gs', l: 'TIT', t: 'Partidos como titular', v: raw('gs'), p: 1, hs: 1 },
+    { k: 'min', l: 'MIN', t: 'Minutos', v: raw('min'), cnt: 1, p: 1 },
+    { k: 'pts', l: 'PTS', t: 'Puntos', v: raw('pts'), cnt: 1 },
+    { k: 'fg', l: 'TC', t: 'Tiros de campo anotados-intentados', v: raw('fgm'), cnt: 1, ma: ['fgm', 'fga'], hs: 1 },
+    { k: 'fgp', l: '%TC', t: 'Porcentaje de tiros de campo', v: D.fgp, pct: 1, min: S => S.fga >= 3 * S.gp },
+    { k: 'tp', l: 'T3', t: 'Triples anotados-intentados', v: raw('tpm'), cnt: 1, ma: ['tpm', 'tpa'], hs: 1 },
+    { k: 'tpp', l: '%T3', t: 'Porcentaje de triples', v: D.tpp, pct: 1, min: S => S.tpa >= 1 * S.gp },
+    { k: 'ft', l: 'TL', t: 'Tiros libres anotados-intentados', v: raw('ftm'), cnt: 1, ma: ['ftm', 'fta'], hs: 1 },
+    { k: 'ftp', l: '%TL', t: 'Porcentaje de tiros libres', v: D.ftp, pct: 1, min: S => S.fta >= 1 * S.gp },
+    { k: 'orb', l: 'RO', t: 'Rebotes ofensivos', v: raw('orb'), cnt: 1, hs: 1 },
+    { k: 'drb', l: 'RD', t: 'Rebotes defensivos', v: raw('drb'), cnt: 1, hs: 1 },
+    { k: 'reb', l: 'REB', t: 'Rebotes totales', v: D.reb, cnt: 1 },
+    { k: 'ast', l: 'AST', t: 'Asistencias', v: raw('ast'), cnt: 1 },
+    { k: 'stl', l: 'ROB', t: 'Robos', v: raw('stl'), cnt: 1 },
+    { k: 'blk', l: 'TAP', t: 'Tapones', v: raw('blk'), cnt: 1 },
+    { k: 'tov', l: 'PÉR', t: 'Pérdidas', v: raw('tov'), cnt: 1, low: 1 },
+    { k: 'pf', l: 'FP', t: 'Faltas personales', v: raw('pf'), cnt: 1, low: 1, hs: 1 },
+    { k: 'pm', l: '+/-', t: 'Más/menos: diferencia de puntos con el jugador en pista', v: raw('pm'), cnt: 1, p: 1, sign: 1 },
+    { k: 'efg', l: '%eTC', t: 'Porcentaje efectivo de campo: el triple cuenta como 1,5 canastas', v: D.efg, pct: 1, min: S => S.fga >= 3 * S.gp, hs: 1 },
+    { k: 'ts', l: '%TS', t: 'Porcentaje de tiro real: incluye triples y tiros libres', v: D.ts, pct: 1, min: S => S.fga >= 3 * S.gp, hs: 1 },
+    { k: 'val', l: 'VAL', t: 'Valoración: puntos + rebotes + asistencias + robos + tapones − tiros fallados − pérdidas', v: D.val, cnt: 1, p: 1 }
+  ];
+  const TCOLS = SCOLS.filter(c => !c.p);
+  const pgMode = () => ui.sx.mode === 'pg';
+  function colVal(c, S) {
+    let x = c.v(S);
+    if (x == null) return null;
+    if (c.min && ui.sx.qual && !c.min(S)) return null;
+    return c.cnt && pgMode() && S.gp ? x / S.gp : x;
+  }
+  function colTxt(c, S) {
+    const pg = pgMode() && c.cnt && S.gp;
+    const one = x => pg ? (x / S.gp).toFixed(1) : String(Math.round(x));
+    if (c.ma) return one(S[c.ma[0]]) + '-' + one(S[c.ma[1]]);
+    const x = c.v(S);
+    if (x == null) return '<span class="mute">—</span>';
+    if (c.pct) return x.toFixed(1);
+    const t = pg ? (x / S.gp).toFixed(1) : String(Math.round(x));
+    return c.sign && x > 0 ? '+' + t : t;
+  }
+  function sortRows(rows, cols, sort) {
+    const c = cols.find(x => x.k === sort.k) || cols[0];
+    return rows.map(r => ({ r, v: c.k === 'name' ? null : colVal(c, r.S) })).sort((a, b) => {
+      if (a.v == null && b.v == null) return 0; if (a.v == null) return 1; if (b.v == null) return -1;
+      return (a.v - b.v) * sort.d;
+    }).map(x => x.r);
+  }
+  const sxTh = (c, sort, act) => `<th class="n s ${c.hs ? 'hide-s' : ''} ${sort.k === c.k ? 'sc' : ''}" data-a="${act}" data-k="${c.k}" title="${esc(c.t)}${c.min ? ' (con «solo habituales», exige un mínimo de intentos)' : ''}">${c.l}${sort.k === c.k ? (sort.d > 0 ? ' ▲' : ' ▼') : ''}</th>`;
+  const sxTd = (c, S, sort) => `<td class="n ${c.hs ? 'hide-s' : ''} ${sort.k === c.k ? 'sc' : ''}">${colTxt(c, S)}</td>`;
+  const phStats = p => ui.sx.ph === 'p' ? p.pstats : p.stats;
+  const maxTeamGp = () => Math.max(1, ...st.teams.map(t => ui.sx.ph === 'p' ? (t.tst && t.tst.p ? t.tst.p.t.gp : 0) : t.w + t.l));
+
+  VIEWS.stats = () => {
+    const x = ui.sx;
+    const hasPo = st.players.some(p => p.pstats && p.pstats.gp);
+    if (!hasPo) x.ph = 'r';
+    const seg = (k, opts) => `<div class="tabs" role="group">${opts.map(o => `<button class="${x[k] === o[0] ? 'on' : ''}" data-a="sxset" data-k="${k}" data-v="${o[0]}" aria-pressed="${x[k] === o[0]}">${o[1]}</button>`).join('')}</div>`;
+    const top = `<div class="row" style="margin-bottom:12px">${seg('tab', [['leaders', 'Líderes'], ['players', 'Jugadores'], ['teams', 'Equipos']])}
+      ${hasPo ? seg('ph', [['r', 'Fase regular'], ['p', 'Playoffs']]) : ''}
+      ${x.tab !== 'leaders' ? seg('mode', [['pg', 'Por partido'], ['tot', 'Totales']]) : ''}</div>`;
+    const body = x.tab === 'players' ? statsPlayers() : x.tab === 'teams' ? statsTeams() : statsLeaders();
+    return `<div class="head"><div><h1>Estadísticas ${SL(st.season)}</h1><p>${x.ph === 'p' ? 'Playoffs' : 'Fase regular'} · pulsa en una columna para ordenar; pasa el ratón por encima de la cabecera para ver qué significa.</p></div></div>${top}${body}`;
+  };
+
+  function statsLeaders() {
+    const cats = [['pts', 'Puntos'], ['reb', 'Rebotes'], ['ast', 'Asistencias'], ['stl', 'Robos'], ['blk', 'Tapones'], ['tp', 'Triples anotados'], ['fgp', '% de tiros de campo'], ['tpp', '% de triples'], ['ftp', '% de tiros libres'], ['ts', '% de tiro real'], ['val', 'Valoración'], ['min', 'Minutos']];
+    const need = Math.max(1, Math.ceil(maxTeamGp() * 0.4));
+    const pool = st.players.filter(p => phStats(p).gp >= need);
+    if (!pool.length) return '<p class="mute">Las estadísticas aparecerán cuando empiece la temporada.</p>';
+    const keepMode = ui.sx.mode, keepQ = ui.sx.qual; ui.sx.mode = 'pg'; ui.sx.qual = true;
+    const html = `<p class="small mute">Por partido, mínimo ${need} partidos jugados.</p><div class="grid3">${cats.map(([k, lab]) => {
+      const c = SCOLS.find(z => z.k === k);
+      const rows = sortRows(pool.map(p => ({ p, S: phStats(p) })), SCOLS, { k, d: -1 }).filter(r => colVal(c, r.S) != null).slice(0, 10);
+      return `<div class="card"><h3>${lab}</h3><table><tbody>${rows.map((r, i) => `<tr class="click ${r.p.tid === st.user ? 'me' : ''}" data-a="player" data-id="${r.p.pid}"><td>${i + 1}</td><td>${plink(r.p)} <span class="small mute">${r.p.tid >= 0 ? esc(T(r.p.tid).abbr) : 'AL'}</span></td><td class="n"><b>${c.ma ? (colVal(c, r.S)).toFixed(1) : colTxt(c, r.S)}</b></td></tr>`).join('')}</tbody></table></div>`;
+    }).join('')}</div>`;
+    ui.sx.mode = keepMode; ui.sx.qual = keepQ;
+    return html;
+  }
+
+  function statsPlayers() {
+    const x = ui.sx;
+    const need = Math.max(1, Math.ceil(maxTeamGp() * 0.4));
+    let rows = st.players.filter(p => phStats(p).gp > 0).map(p => ({ p, S: phStats(p) }));
+    if (x.team === 'fa') rows = rows.filter(r => r.p.tid < 0);
+    else if (x.team !== '') rows = rows.filter(r => r.p.tid === +x.team);
+    if (x.pos) rows = rows.filter(r => r.p.pos === x.pos);
+    if (x.qual) rows = rows.filter(r => r.S.gp >= need);
+    rows = sortRows(rows, SCOLS, x.ps);
+    const n = rows.length, pages = Math.max(1, Math.ceil(n / SX_PAGE));
+    x.page = N.clamp(x.page, 0, pages - 1);
+    const pg = rows.slice(x.page * SX_PAGE, (x.page + 1) * SX_PAGE);
+    const filters = `<div class="row" style="margin-bottom:10px">
+      <label for="sx-team">Equipo</label><select id="sx-team" data-a="sx" data-k="team"><option value="">Todos</option><option value="${st.user}" ${x.team === String(st.user) ? 'selected' : ''}>Mi equipo (${esc(T(st.user).abbr)})</option>${st.teams.filter(t => t.tid !== st.user).slice().sort((a, b) => a.city.localeCompare(b.city, 'es')).map(t => `<option value="${t.tid}" ${x.team === String(t.tid) ? 'selected' : ''}>${tname(t)}</option>`).join('')}<option value="fa" ${x.team === 'fa' ? 'selected' : ''}>Sin equipo</option></select>
+      <label for="sx-pos">Posición</label><select id="sx-pos" data-a="sx" data-k="pos"><option value="">Todas</option>${N.POS.map(q => `<option value="${q}" ${x.pos === q ? 'selected' : ''}>${N.POS_NAME[q]}</option>`).join('')}</select>
+      <label class="row" style="gap:6px"><input type="checkbox" data-a="sx" data-k="qual" ${x.qual ? 'checked' : ''} style="width:18px;height:18px;accent-color:var(--or)"> Solo habituales (${need}+ partidos)</label></div>`;
+    const pager = pages > 1 ? `<div class="spread" style="margin-top:10px"><span class="small mute">${x.page * SX_PAGE + 1}-${Math.min(n, (x.page + 1) * SX_PAGE)} de ${n} jugadores</span><div class="row"><button class="btn sm" data-a="sxpage" data-d="-1" ${x.page ? '' : 'disabled'}>‹ Anterior</button><span class="small">Página ${x.page + 1} de ${pages}</span><button class="btn sm" data-a="sxpage" data-d="1" ${x.page < pages - 1 ? '' : 'disabled'}>Siguiente ›</button></div></div>` : `<p class="small mute" style="margin:10px 0 0">${n} jugadores</p>`;
+    return `<div class="card">${filters}${n ? `<div class="scroll"><table class="stbl"><thead><tr><th class="n">#</th><th class="sticky">Jugador</th><th>Eq.</th><th class="hide-s">Pos</th>${SCOLS.map(c => sxTh(c, x.ps, 'sxsort')).join('')}</tr></thead><tbody>
+      ${pg.map((r, i) => `<tr class="click ${r.p.tid === st.user ? 'me' : ''}" data-a="player" data-id="${r.p.pid}"><td class="n mute">${x.page * SX_PAGE + i + 1}</td><td class="sticky nw">${plink(r.p)}</td><td>${r.p.tid >= 0 ? esc(T(r.p.tid).abbr) : '<span class="mute">AL</span>'}</td><td class="hide-s">${r.p.pos}</td>${SCOLS.map(c => sxTd(c, r.S, x.ps)).join('')}</tr>`).join('')}
+      </tbody></table></div>` : '<p class="mute">Ningún jugador cumple esos filtros.</p>'}${n ? pager : ''}</div>`;
+  }
+
+  function statsTeams() {
+    const x = ui.sx, ph = x.ph;
+    const rows = st.teams.filter(t => t.tst && t.tst[ph] && t.tst[ph].t.gp).map(t => ({ t, X: t.tst[ph], S: x.tm === 'opp' ? t.tst[ph].o : t.tst[ph].t }));
+    const seg = `<div class="tabs" role="group">${[['own', 'Ataque (propias)'], ['opp', 'Defensa (de los rivales)'], ['adv', 'Avanzadas']].map(o => `<button class="${x.tm === o[0] ? 'on' : ''}" data-a="sxset" data-k="tm" data-v="${o[0]}" aria-pressed="${x.tm === o[0]}">${o[1]}</button>`).join('')}</div>`;
+    if (!rows.length) return `<div class="card">${seg}<p class="mute">${st.phase === 'regular' || st.phase === 'playoffs' ? 'Las estadísticas de equipo empiezan a contar a partir del próximo partido.' : 'Aparecerán cuando empiece la temporada.'}</p></div>`;
+    let cols;
+    if (x.tm === 'adv') {
+      const per = (a, b) => b ? a / b * 100 : null;
+      cols = [
+        { k: 'pace', l: 'RITMO', t: 'Posesiones por partido', v: (S, r) => (D.poss(r.X.t) + D.poss(r.X.o)) / 2 / r.X.t.gp },
+        { k: 'ortg', l: 'ORTG', t: 'Rating ofensivo: puntos anotados por cada 100 posesiones', v: (S, r) => per(r.X.t.pts, D.poss(r.X.t)) },
+        { k: 'drtg', l: 'DRTG', t: 'Rating defensivo: puntos encajados por cada 100 posesiones (menos es mejor)', v: (S, r) => per(r.X.o.pts, D.poss(r.X.o)), low: 1 },
+        { k: 'net', l: 'NETO', t: 'Rating neto: ofensivo menos defensivo', v: (S, r) => per(r.X.t.pts, D.poss(r.X.t)) - per(r.X.o.pts, D.poss(r.X.o)), sign: 1 },
+        { k: 'efg', l: '%eTC', t: 'Porcentaje efectivo de campo propio', v: (S, r) => D.efg(r.X.t) },
+        { k: 'oefg', l: '%eTC riv.', t: 'Porcentaje efectivo de campo de los rivales (menos es mejor)', v: (S, r) => D.efg(r.X.o), low: 1 },
+        { k: 'tovp', l: '%PÉR', t: 'Pérdidas por cada 100 posesiones (menos es mejor)', v: (S, r) => per(r.X.t.tov, D.poss(r.X.t)), low: 1 },
+        { k: 'otovp', l: '%PÉR riv.', t: 'Pérdidas provocadas al rival por cada 100 posesiones', v: (S, r) => per(r.X.o.tov, D.poss(r.X.o)) },
+        { k: 'orbp', l: '%RO', t: 'Porcentaje de rebotes ofensivos capturados', v: (S, r) => per(r.X.t.orb, r.X.t.orb + r.X.o.drb) },
+        { k: 'drbp', l: '%RD', t: 'Porcentaje de rebotes defensivos capturados', v: (S, r) => per(r.X.t.drb, r.X.t.drb + r.X.o.orb) },
+        { k: 'ftr', l: 'TL/TC', t: 'Tiros libres intentados por cada 100 tiros de campo', v: (S, r) => per(r.X.t.fta, r.X.t.fga) },
+        { k: 'tpr', l: 'T3/TC', t: 'Porcentaje de tiros de campo que son triples', v: (S, r) => per(r.X.t.tpa, r.X.t.fga) }
+      ];
+      const fmtA = (c, r) => { const v = c.v(null, r); return v == null ? '—' : (c.sign && v > 0 ? '+' : '') + v.toFixed(1); };
+      const srt = SCOLS.concat(cols).some(c => c.k === x.ts.k) && cols.some(c => c.k === x.ts.k) ? x.ts : (x.ts = { k: 'net', d: -1 });
+      const c0 = cols.find(c => c.k === srt.k);
+      const sorted = rows.slice().sort((a, b) => ((c0.v(null, a) ?? -1e9) - (c0.v(null, b) ?? -1e9)) * srt.d);
+      return `<div class="card">${seg}<div class="scroll"><table class="stbl"><thead><tr><th class="n">#</th><th class="sticky">Equipo</th><th class="n">V-D</th>${cols.map(c => `<th class="n s ${srt.k === c.k ? 'sc' : ''}" data-a="sxtsort" data-k="${c.k}" title="${esc(c.t)}">${c.l}${srt.k === c.k ? (srt.d > 0 ? ' ▲' : ' ▼') : ''}</th>`).join('')}</tr></thead><tbody>
+        ${sorted.map((r, i) => `<tr class="click ${r.t.tid === st.user ? 'me' : ''}" data-a="team" data-t="${r.t.tid}"><td class="n mute">${i + 1}</td><td class="sticky nw"><span class="mbadge" style="background:${tcol(r.t.tid)}">${esc(r.t.abbr)}</span> <span class="hide-s">${tname(r.t)}</span></td><td class="n">${r.X.w}-${r.X.t.gp - r.X.w}</td>${cols.map(c => `<td class="n ${srt.k === c.k ? 'sc' : ''}">${fmtA(c, r)}</td>`).join('')}</tr>`).join('')}
+        </tbody></table></div><p class="small mute" style="margin:10px 0 0">Posesiones estimadas: tiros de campo − rebotes ofensivos + pérdidas + 0,44 × tiros libres.</p></div>`;
+    }
+    cols = TCOLS;
+    const srt = cols.some(c => c.k === x.ts.k) ? x.ts : (x.ts = { k: 'pts', d: -1 });
+    const dif = r => (r.X.t.pts - r.X.o.pts) / (pgMode() ? r.X.t.gp : 1);
+    const sorted = sortRows(rows, cols, srt);
+    return `<div class="card">${seg}<div class="scroll"><table class="stbl"><thead><tr><th class="n">#</th><th class="sticky">Equipo</th><th class="n">PJ</th><th class="n">V-D</th>${cols.map(c => sxTh(c, srt, 'sxtsort')).join('')}<th class="n" title="Diferencia de puntos">DIF</th></tr></thead><tbody>
+      ${sorted.map((r, i) => `<tr class="click ${r.t.tid === st.user ? 'me' : ''}" data-a="team" data-t="${r.t.tid}"><td class="n mute">${i + 1}</td><td class="sticky nw"><span class="mbadge" style="background:${tcol(r.t.tid)}">${esc(r.t.abbr)}</span> <span class="hide-s">${tname(r.t)}</span></td><td class="n">${r.X.t.gp}</td><td class="n">${r.X.w}-${r.X.t.gp - r.X.w}</td>${cols.map(c => sxTd(c, r.S, srt)).join('')}<td class="n ${dif(r) > 0 ? 'w' : dif(r) < 0 ? 'l' : ''}">${dif(r) > 0 ? '+' : ''}${pgMode() ? dif(r).toFixed(1) : Math.round(dif(r))}</td></tr>`).join('')}
+      </tbody></table></div>${x.tm === 'opp' ? '<p class="small mute" style="margin:10px 0 0">Lo que han hecho los rivales contra cada equipo: en puntos, porcentajes y pérdidas, cuanto menos, mejor defensa.</p>' : ''}</div>`;
+  }
 
   function capacity() {
     const c = N.capFor(st.season), pay = N.payroll(st, st.user), t = T(st.user), ex = N.exceptions(st.season), used = t.mleUsed || 0;
@@ -878,6 +1027,10 @@
   const ACT = {
     go: el => { closeModal(); if (el.dataset.v === 'trade' && st.phase === 'playoffs') toast('Mercado cerrado durante los playoffs.'); go(el.dataset.v); },
     close: () => closeModal(),
+    sxset: el => { const k = el.dataset.k; ui.sx[k] = el.dataset.v; ui.sx.page = 0; render(); },
+    sxsort: el => { const k = el.dataset.k, c = SCOLS.find(z => z.k === k); ui.sx.ps = { k, d: ui.sx.ps.k === k ? -ui.sx.ps.d : (c && c.low ? 1 : -1) }; ui.sx.page = 0; render(); },
+    sxtsort: el => { const k = el.dataset.k; ui.sx.ts = { k, d: ui.sx.ts.k === k ? -ui.sx.ts.d : (['drtg', 'oefg', 'tovp', 'tov', 'pf'].includes(k) ? 1 : -1) }; render(); },
+    sxpage: el => { ui.sx.page += +el.dataset.d; render(); const t = $('.stbl'); if (t) t.scrollIntoView({ block: 'nearest' }); },
     navtoggle: () => { ui.mini = !ui.mini; pref('nav', ui.mini ? 'mini' : 'full'); render(); },
     theme: () => { const r = document.documentElement; const n = r.dataset.theme === 'light' ? 'dark' : 'light'; r.dataset.theme = n; pref('theme', n); render(); },
     continue: () => doContinue(),
@@ -1023,7 +1176,7 @@
     const el = e.target.closest('[data-a]');
     if (!el) { if (e.target.id === 'modal') closeModal(); return; }
     const a = el.dataset.a;
-    if (['strat', 'mins', 'negamt', 'negyrs', 'fapos', 'fanat', 'trteam', 'teamsel', 'diff', 'ticket', 'autorot', 'trp', 'trk', 'newname', 'impfile'].includes(a)) return; // los gestiona 'change'
+    if (['strat', 'mins', 'negamt', 'negyrs', 'fapos', 'fanat', 'trteam', 'teamsel', 'diff', 'ticket', 'autorot', 'trp', 'trk', 'newname', 'impfile', 'sx'].includes(a)) return; // los gestiona 'change'
     if (el.tagName === 'A' || el.tagName === 'BUTTON') e.preventDefault();
     if (a === 'player' && e.target.closest('input')) return;
     if (el.tagName === 'TR' && e.target.closest('a,button,input')) { if (e.target.closest('[data-a]') !== el) return; }
@@ -1044,6 +1197,7 @@
     if (a === 'teamsel') { ui.teamView = +el.value; render(); return; }
     if (a === 'diff') { ui.diff = +el.value; return; }
     if (a === 'newname') { ui.newName = el.value; return; }
+    if (a === 'sx') { ui.sx[el.dataset.k] = el.type === 'checkbox' ? el.checked : el.value; ui.sx.page = 0; render(); return; }
     if (a === 'impfile') { const f = el.files && el.files[0]; if (f) f.text().then(importText, () => toast('No se ha podido leer el archivo.')); el.value = ''; return; }
     if (a === 'ticket') { t.ticket = N.clamp(Math.round(+el.value || 100), 30, 400); after(); return; }
     if (a === 'trp' || a === 'trk') {

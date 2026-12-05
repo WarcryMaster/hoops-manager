@@ -282,5 +282,13 @@ tr.cut td{border-bottom:2px solid var(--line2)}
 }
 @media(prefers-reduced-motion:no-preference){.ev.new{animation:in .35s ease-out}@keyframes in{from{background:color-mix(in srgb,var(--or) 25%,transparent)}to{background:transparent}}}
 
+.stbl th,.stbl td{padding:6px 7px}
+.stbl th.sticky,.stbl td.sticky{position:sticky;left:0;z-index:1;background:var(--panel);box-shadow:inset -1px 0 0 var(--line)}
+.stbl th.sticky{background:var(--panel2)}
+.stbl tbody tr:nth-child(even) td.sticky{background:color-mix(in srgb,var(--soft) 55%,var(--panel))}
+.stbl tbody tr.me td.sticky{background:color-mix(in srgb,var(--or) 13%,var(--panel))}
+.stbl tbody tr.click:hover td.sticky{background:var(--soft)}
+.stbl th.sc{color:var(--ink)}
+.stbl td.sc{font-weight:700;background:color-mix(in srgb,var(--blue) 7%,transparent)}
 .mbadge{display:inline-grid;place-items:center;min-width:34px;height:22px;padding:0 4px;border-radius:11px;color:#fff;font:700 12.5px 'Barlow Condensed',sans-serif;vertical-align:middle}
 .nat{font-size:12px;font-weight:600;letter-spacing:.04em;color:var(--mute)}
